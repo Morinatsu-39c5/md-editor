@@ -6,9 +6,6 @@
 #   make cli      build build/mdrender (Markdown → HTML on the command line)
 #   make icon     regenerate resources/AppIcon.icns from the SVG design (needs rsvg-convert)
 #   make install  copy the app to /Applications
-#   make ipad     build the iPad app for the simulator (needs Xcode + xcodegen)
-#   make ipad-run build, install and launch it in the iPad simulator
-#   make ipad-test run the iPad editing-command tests on the Mac
 
 APP      := build/MDEditor.app
 BIN      := $(APP)/Contents/MacOS/MDEditor
@@ -28,7 +25,7 @@ LOCALES  := $(wildcard resources/locales/*.lproj/*.strings)
 TEST_PORT  ?= 8719
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-.PHONY: all run test cli selftest icon install clean ipad ipad-project ipad-run ipad-test
+.PHONY: all run test cli selftest icon install clean
 
 all: $(BIN)
 
@@ -91,39 +88,6 @@ icon:
 install: all
 	rm -rf /Applications/MDEditor.app
 	cp -R "$(APP)" /Applications/
-
-# ---- iPad (ios/) -------------------------------------------------------
-IOS_SIM  ?= iPad Pro 13-inch (M4)
-IOS_APP  := build/ios/Build/Products/Debug-iphonesimulator/MDEditor.app
-IOS_SRC  := $(wildcard ios/MDEditor/*.swift ios/MDEditor/*.h)
-
-ipad-project: ios/MDEditor.xcodeproj
-
-ios/MDEditor.xcodeproj: ios/project.yml $(IOS_SRC)
-	cd ios && xcodegen generate --quiet
-	@touch $@
-
-ipad: ios/MDEditor.xcodeproj
-	xcodebuild -quiet -project ios/MDEditor.xcodeproj -scheme MDEditor -configuration Debug \
-	  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios ARCHS=$(ARCH) build
-	@echo "Built $(IOS_APP)"
-
-ipad-run: ipad
-	xcrun simctl boot "$(IOS_SIM)" 2>/dev/null || true
-	open -a Simulator
-	xcrun simctl install "$(IOS_SIM)" "$(IOS_APP)"
-	xcrun simctl launch "$(IOS_SIM)" local.mdeditor.ipad
-
-# The editing commands are tested on the Mac, with the real C highlighter.
-EDIT_TEST_C := $(CORE) src/highlight.c src/i18n.c
-build/edit_tests: ios/MDEditor/MarkdownEdits.swift ios/MDEditor/Core.swift ios/Tests/main.swift ios/MDEditor/Bridging.h $(EDIT_TEST_C) $(HEADERS)
-	@mkdir -p build/edit_tests.o
-	$(foreach f,$(EDIT_TEST_C),$(CC) -std=gnu11 -O2 -Isrc -c $(f) -o build/edit_tests.o/$(notdir $(f:.c=.o)) &&) true
-	swiftc -O -import-objc-header ios/MDEditor/Bridging.h -Xcc -Isrc -o $@ \
-	  ios/MDEditor/MarkdownEdits.swift ios/MDEditor/Core.swift ios/Tests/main.swift build/edit_tests.o/*.o
-
-ipad-test: build/edit_tests
-	./build/edit_tests
 
 clean:
 	rm -rf build

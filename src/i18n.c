@@ -239,15 +239,6 @@ static const Tr TABLE[] = {
     {{"更改后立即生效。文件对话框等由系统提供的文字会在下次打开 App 时切换。", "變更後立即生效。檔案對話框等由系統提供的文字會在下次打開 App 時切換。",
       "変更はすぐに反映されます。ファイルダイアログなどシステムが表示する文字は、次回 App を開いたときに切り替わります。",
       "Changes apply right away. Text provided by macOS, such as file dialogs, switches the next time you open the app."}},
-    /* iPad app (ios/) */
-    {{"没有标题", "沒有標題", "見出しがありません", "No Headings"}},
-    {{"显示大纲", "顯示大綱", "アウトラインを表示", "Show Outline"}},
-    {{"隐藏大纲", "隱藏大綱", "アウトラインを非表示", "Hide Outline"}},
-    {{"完成", "完成", "完了", "Done"}},
-    {{"默认", "預設", "デフォルト", "Default"}},
-    {{"系统提供的文字（如文稿浏览器）跟随 iPad“设置”中本 App 的语言。", "系統提供的文字（如文件瀏覽器）跟隨 iPad「設定」中本 App 的語言。",
-      "システムが表示するテキスト（書類ブラウザなど）は、iPad の“設定”でこの App に指定した言語に従います。",
-      "Text provided by iPadOS, such as the document browser, follows this app’s language in iPad Settings."}},
 };
 
 enum { NTABLE = (int)(sizeof TABLE / sizeof *TABLE) };

@@ -130,11 +130,3 @@ iconutil -c icns "$SET" -o resources/AppIcon.icns
 rsvg-convert -w 1024 -h 1024 "$OUT/AppIcon.svg" -o "$OUT/AppIcon-1024.png"
 echo "Wrote $OUT/AppIcon.svg, $OUT/AppIcon-small.svg and resources/AppIcon.icns"
 
-# iPad icon: iOS applies its own rounded mask, so the body fills the whole
-# canvas — scaled up by 1024/824, with no margin and no drop shadow.
-IOS=ios/MDEditor/Assets.xcassets/AppIcon.appiconset
-mkdir -p "$IOS"
-sed -e 's|<svg [^>]*>|&<rect width="1024" height="1024" fill="url(#bg)"/><g transform="translate(-124.27 -124.27) scale(1.24272)">|' \
-    -e 's|</svg>|</g></svg>|' -e 's| filter="url(#shadow)"||' -e '/stroke-opacity/d' "$OUT/AppIcon.svg" > build/AppIcon-ios.svg
-rsvg-convert -w 1024 -h 1024 -b '#5B50EE' build/AppIcon-ios.svg -o "$IOS/AppIcon-1024.png"
-echo "Wrote $IOS/AppIcon-1024.png"
