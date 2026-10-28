@@ -86,6 +86,10 @@ make run
 
 iPad 版已移到单独的仓库 `../マークダウン-iPad`。它复制了这里的 `src/`（除 `app.c`）和 `resources/` 中的共用文件，两边各自维护。
 
+**连续互通（Handoff）**：在 Mac 上打开 iCloud 云盘里的 Markdown 文件时，iPad 的 Dock / App 切换器里会出现接力图标，点一下即可在 iPad 版打开同一个文件，并滚到 Mac 窗口当前显示的位置。只有 iCloud 云盘中的文件会被接力，只支持 Mac → iPad，两台设备需登录同一 Apple 账户并打开“接力”。
+
+接力要求两边的 App 由同一开发者团队签名。`make` 会用 Makefile 中 `SIGN_ID`（默认 `Apple Development: aloxhydrogen@icloud.com (K7S738U5U9)`，团队 `RP988NK65J`）对应的本机证书签名，可以用 `make SIGN_ID="…"` 换成别的证书；本机没有该证书时退回临时签名（ad hoc），此时接力不可用。用 `codesign -dv build/MDEditor.app` 可以查看 TeamIdentifier。
+
 ## 代码结构
 
 ```

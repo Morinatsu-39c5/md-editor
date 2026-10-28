@@ -22,6 +22,8 @@ RES      := resources/preview.css resources/preview.js resources/sample.md resou
             resources/sample.ja.md resources/sample.en.md
 LOCALES  := $(wildcard resources/locales/*.lproj/*.strings)
 
+# Handoff only works between apps signed by the same team (the iPad app uses RP988NK65J)
+SIGN_ID    ?= Apple Development: aloxhydrogen@icloud.com (K7S738U5U9)
 TEST_PORT  ?= 8719
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
@@ -36,7 +38,13 @@ $(BIN): $(APP_SRC) $(HEADERS) $(RES) $(LOCALES) resources/Info.plist $(wildcard 
 	cp $(RES) "$(APP)/Contents/Resources/"
 	cp -R resources/locales/ "$(APP)/Contents/Resources/"
 	@if [ -f resources/AppIcon.icns ]; then cp resources/AppIcon.icns "$(APP)/Contents/Resources/"; fi
-	codesign --force --sign - "$(APP)" 2>/dev/null || true
+	@# signed with the development certificate when it is installed (Handoff needs a team); ad hoc otherwise
+	@if security find-identity -v -p codesigning 2>/dev/null | grep -qF "$(SIGN_ID)"; then \
+	  codesign --force --sign "$(SIGN_ID)" "$(APP)"; \
+	else \
+	  echo "note: \"$(SIGN_ID)\" not found, signing ad hoc (Handoff will not work)"; \
+	  codesign --force --sign - "$(APP)" 2>/dev/null || true; \
+	fi
 	@echo "Built $(APP)"
 
 run: all

@@ -1319,6 +1319,64 @@ static void st_shortcut_tests(void (^next)(void)) {
     });
 }
 
+/* ---- Handoff: iCloud Drive documents are offered with the reading position ---- */
+
+static const char *st_ui_str(Doc *d, const char *key) {
+    id v = d->activity ? send1(send(d->activity, "userInfo"), "objectForKey:", NSS(key)) : nil;
+    return v ? UTF8(send(v, "description")) : "(none)";
+}
+
+static void st_handoff_tests(void (^next)(void)) {
+    char dir[1200], file[1400], link[1300];
+    snprintf(dir, sizeof dir, "%s/icloud/Library/Mobile Documents/com~apple~CloudDocs/笔记", g_st_dir);
+    snprintf(file, sizeof file, "%s/接力.md", dir);
+    st_write(g_st_dir, "icloud/Library/Mobile Documents/com~apple~CloudDocs/笔记/", NULL);
+    Buf b;
+    buf_init(&b);
+    buf_puts(&b, "# 接力\n\n");
+    for (int i = 2; i < 300; i++) buf_printf(&b, "第 %d 行\n\n", i);
+    write_file(file, b.data, b.len);
+    buf_free(&b);
+    snprintf(link, sizeof link, "%s/handoff-link.md", g_st_dir);
+    unlink(link);
+    symlink(file, link);
+    open_path(link); /* through a symlink: the real path is what counts */
+    Doc *d = g_docs;
+    send1(d->window, "makeKeyAndOrderFront:", nil);
+    set_mode(d, MODE_SPLIT);
+    ST_CHECK(d->activity && !strcmp(UTF8(send(d->activity, "activityType")), "local.mdeditor.document") &&
+                 getB(d->activity, "isEligibleForHandoff") && !strcmp(UTF8(send(d->activity, "title")), "接力.md"),
+             "an iCloud Drive document is offered for Handoff");
+    ST_CHECK(!strcmp(st_ui_str(d, "path"), "com~apple~CloudDocs/笔记/接力.md") && !strcmp(st_ui_str(d, "v"), "1"),
+             "userInfo path is the part after Mobile Documents (%s), v = %s", st_ui_str(d, "path"), st_ui_str(d, "v"));
+    id types = send1(send(send(C("NSBundle"), "mainBundle"), "infoDictionary"), "objectForKey:", NSS("NSUserActivityTypes"));
+    ST_CHECK(types && MSG(BOOL, id)(types, S("containsObject:"), NSS("local.mdeditor.document")), "Info.plist declares the activity type");
+    ST_CHECK(!g_docs->next || !g_docs->next->activity, "documents outside iCloud Drive are not offered");
+    st_scroll_editor_to_line(d, 100);
+    st_after(0.8, ^{
+        double line = atof(st_ui_str(d, "line"));
+        ST_CHECK(line > 99.5 && line < 100.5, "scrolling updates the reading position (line %s, want ≈100)", st_ui_str(d, "line"));
+        set_mode(d, MODE_PREVIEW);
+        st_after(0.8, ^{
+            st_scroll_preview_to_line(d, 200);
+            st_after(1.0, ^{
+                double pl = atof(st_ui_str(d, "line"));
+                ST_CHECK(pl > 198.5 && pl < 201.5, "in reading mode the preview's top line is used (%s, want ≈200)", st_ui_str(d, "line"));
+                fprintf(g_st_report, "INFO  handoff userInfo: path=%s line=%s v=%s\n", st_ui_str(d, "path"), st_ui_str(d, "line"), st_ui_str(d, "v"));
+                char out[1300];
+                snprintf(out, sizeof out, "%s/handoff-local.md", g_st_dir);
+                unlink(out);
+                doc_write(d, NSS(out));
+                ST_CHECK(!d->activity, "saved outside iCloud Drive: no longer offered");
+                set_mode(d, MODE_SPLIT);
+                d->dirty = 0;
+                send(d->window, "close");
+                next();
+            });
+        });
+    });
+}
+
 /* Insert table: a sheet asks for columns and rows. */
 static void st_table_tests(void (^next)(void)) {
     Doc *e = doc_new(1);
@@ -1700,7 +1758,7 @@ static void st_run(void) {
                         set_mode(d, MODE_PREVIEW);
                         st_after(1.0, ^{
                             st_snapshot_window(d, "4-reading.png");
-                            st_outline_tests(d, ^{ st_math_tests(d, ^{ st_sync_tests(d, ^{ st_mode_keep_tests(d, ^{ st_selection_tests(^{ st_prefs_tests(^{ st_look_tests(^{ st_lang_layout_tests(^{ st_table_tests(^{ st_format_state_tests(^{ st_find_tests(^{ st_shortcut_tests(^{ st_folder_tests(^{ st_remote_tests(^{ st_finish(); }); }); }); }); }); }); }); }); }); }); }); }); }); });
+                            st_outline_tests(d, ^{ st_math_tests(d, ^{ st_sync_tests(d, ^{ st_mode_keep_tests(d, ^{ st_selection_tests(^{ st_prefs_tests(^{ st_look_tests(^{ st_lang_layout_tests(^{ st_table_tests(^{ st_format_state_tests(^{ st_find_tests(^{ st_shortcut_tests(^{ st_folder_tests(^{ st_remote_tests(^{ st_handoff_tests(^{ st_finish(); }); }); }); }); }); }); }); }); }); }); }); }); }); }); });
                         });
                     });
                 });

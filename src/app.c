@@ -201,6 +201,8 @@ struct Doc {
     NSRange *hits;                /* matches in the source */
     long nhits, hit;              /* count, current (-1 = none) */
     int find_bad;                 /* the regular expression does not compile */
+    id activity;                  /* Handoff (iCloud Drive files only), or nil */
+    int handoff_pending;          /* a reading-position update is queued */
     char tmp[1024];
     Doc *next;
 };
@@ -1394,12 +1396,15 @@ static char *nfc(const char *s) {
     return strdup(str ? UTF8(send(str, "precomposedStringWithCanonicalMapping")) : s);
 }
 
+static void handoff_update(Doc *d);
+
 static void set_path(Doc *d, id path) {
     send(path, "retain");
     release(d->path);
     d->path = path;
     free(d->path_nfc);
     d->path_nfc = path ? nfc(UTF8(path)) : NULL;
+    handoff_update(d);
 }
 
 static int doc_load(Doc *d, const char *path) {
@@ -2698,8 +2703,93 @@ static BOOL ctrl_windowShouldClose(id self, SEL _cmd, id sender) {
     return confirm_close(d) ? YES : NO;
 }
 
+/* ---- Handoff (Mac → iPad) ----
+   A document in iCloud Drive is offered to the user's other devices as
+   activity "local.mdeditor.document" with userInfo {path, line, v}: path is
+   the part after ".../Library/Mobile Documents/" (real path, not percent-encoded),
+   line the 0-based source line at the top of the window (fractional), v = 1.
+   Only the key window's activity is current; other files are not offered. */
+
+#define HANDOFF_TYPE "local.mdeditor.document"
+
+/* "com~apple~CloudDocs/笔记/a.md" for a file in iCloud Drive, else nil */
+static id icloud_rel_path(id path) {
+    if (!path) return nil;
+    const char *p = UTF8(send(path, "stringByResolvingSymlinksInPath"));
+    const char *k = strstr(p, "/Library/Mobile Documents/");
+    if (!k || !k[26]) return nil;
+    return NSS(k + 26);
+}
+
+/* the 0-based source line at the top of whatever the window shows */
+static double handoff_line(Doc *d) {
+    if (d->mode == MODE_PREVIEW) return d->pv_top;
+    double frac;
+    long total;
+    int bottom;
+    return (double)editor_top_line(d, 0, &frac, &total, &bottom) + frac;
+}
+
+static void handoff_fill(Doc *d) {
+    id rel = d->activity ? icloud_rel_path(d->path) : nil;
+    if (!rel) return;
+    id keys[3] = {NSS("path"), NSS("line"), NSS("v")};
+    id vals[3] = {rel, num_d(handoff_line(d)), num_l(1)};
+    send1(d->activity, "setUserInfo:", dict(keys, vals, 3));
+    sendB(d->activity, "setNeedsSave:", YES);
+}
+
+/* (re)create or drop the window's activity after its file changed; current if the window is key */
+static void handoff_update(Doc *d) {
+    id rel = icloud_rel_path(d->path);
+    if (!rel) {
+        if (d->activity) {
+            send(d->activity, "invalidate");
+            release(d->activity);
+            d->activity = nil;
+        }
+        return;
+    }
+    if (!d->activity) {
+        d->activity = send1(send(C("NSUserActivity"), "alloc"), "initWithActivityType:", NSS(HANDOFF_TYPE));
+        sendB(d->activity, "setEligibleForHandoff:", YES);
+        sendB(d->activity, "setEligibleForSearch:", NO);
+        sendB(d->activity, "setEligibleForPublicIndexing:", NO);
+    }
+    send1(d->activity, "setTitle:", send(d->path, "lastPathComponent"));
+    handoff_fill(d);
+    if (getB(d->window, "isKeyWindow")) send(d->activity, "becomeCurrent");
+}
+
+static void ctrl_handoffTimer(id self, SEL _cmd, id arg) {
+    DOC_OR_RETURN();
+    d->handoff_pending = 0;
+    handoff_fill(d);
+}
+
+/* the reading position moved: update at most every 0.5 s */
+static void handoff_scrolled(Doc *d) {
+    if (!d->activity || d->handoff_pending) return;
+    d->handoff_pending = 1;
+    id modes[1] = {NSRunLoopCommonModes};
+    MSG(void, SEL, id, double, id)(d->ctrl, S("performSelector:withObject:afterDelay:inModes:"), S("handoffTimer:"), nil, 0.5, array(modes, 1));
+}
+
+static void ctrl_windowDidBecomeKey(id self, SEL _cmd, id note) {
+    DOC_OR_RETURN();
+    if (d->activity) {
+        handoff_fill(d);
+        send(d->activity, "becomeCurrent");
+    }
+}
+
 static void ctrl_windowWillClose(id self, SEL _cmd, id note) {
     DOC_OR_RETURN();
+    if (d->activity) {
+        send(d->activity, "invalidate");
+        release(d->activity);
+        d->activity = nil;
+    }
     doc_destroy(d);
 }
 
@@ -2794,6 +2884,7 @@ static void ctrl_editorScrolled(id self, SEL _cmd, id note) {
     if (d->live_resize || getB(d->window, "inLiveResize")) return; /* synced once when the resize ends */
     if (d->loaded && g_sync && d->mode == MODE_SPLIT) sync_preview(d);
     follow_editor(d);
+    handoff_scrolled(d);
 }
 
 /* ---- live resize ----
@@ -2924,6 +3015,7 @@ static void ctrl_scriptMessage(id self, SEL _cmd, id ucc, id msg) {
         long line = getL(send1(body, "objectForKey:", NSS("line")), "integerValue");
         int bottom = getB(send1(body, "objectForKey:", NSS("bottom")), "boolValue");
         d->pv_top = getD(send1(body, "objectForKey:", NSS("top")), "doubleValue");
+        handoff_scrolled(d);
         d->pv_bottom = bottom;
         set_active_heading(d, line < 0 && !bottom ? -1 : heading_for_line(d, line, bottom));
         if (d->mode == MODE_SPLIT && g_sync) scroll_editor_to(d, d->pv_top, bottom);
@@ -5273,6 +5365,8 @@ static void register_classes(void) {
 
     add_method(ctrl, "windowShouldClose:", ctrl_windowShouldClose, "B@:@");
     add_method(ctrl, "windowWillClose:", ctrl_windowWillClose, "v@:@");
+    add_method(ctrl, "windowDidBecomeKey:", ctrl_windowDidBecomeKey, "v@:@");
+    add_method(ctrl, "handoffTimer:", ctrl_handoffTimer, "v@:@");
     add_method(ctrl, "windowDidEndLiveResize:", ctrl_didEndLiveResize, "v@:@");
     add_method(ctrl, "windowWillStartLiveResize:", ctrl_willStartLiveResize, "v@:@");
     add_method(ctrl, "windowDidResize:", ctrl_windowDidResize, "v@:@");
