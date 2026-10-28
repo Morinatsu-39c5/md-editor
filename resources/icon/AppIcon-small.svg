@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>MD Editor — small sizes</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5E8BFF"/>
+      <stop offset="0.55" stop-color="#5B50EE"/>
+      <stop offset="1" stop-color="#4A27C9"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0" r="0.75">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E4E1FF"/>
+    </linearGradient>
+    <clipPath id="clip"><path d="M627.36 100.00c89.73 0 134.59 0 188.27 27.35a185.40 185.40 0 0 1 81.02 81.02c27.35 53.67 27.35 98.54 27.35 188.27L924.00 627.36c0 89.73 0 134.59 -27.35 188.27a185.40 185.40 0 0 1 -81.02 81.02c-53.67 27.35 -98.54 27.35 -188.27 27.35L396.64 924.00c-89.73 0 -134.59 0 -188.27 -27.35a185.40 185.40 0 0 1 -81.02 -81.02c-27.35 -53.67 -27.35 -98.54 -27.35 -188.27L100.00 396.64c0 -89.73 0 -134.59 27.35 -188.27a185.40 185.40 0 0 1 81.02 -81.02c53.67 -27.35 98.54 -27.35 188.27 -27.35Z"/></clipPath>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="10"/>
+      <feOffset dy="10"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.3"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="lift" x="-20%" y="-20%" width="140%" height="160%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="10"/>
+      <feOffset dy="10"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.28"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <path d="M627.36 100.00c89.73 0 134.59 0 188.27 27.35a185.40 185.40 0 0 1 81.02 81.02c27.35 53.67 27.35 98.54 27.35 188.27L924.00 627.36c0 89.73 0 134.59 -27.35 188.27a185.40 185.40 0 0 1 -81.02 81.02c-53.67 27.35 -98.54 27.35 -188.27 27.35L396.64 924.00c-89.73 0 -134.59 0 -188.27 -27.35a185.40 185.40 0 0 1 -81.02 -81.02c-27.35 -53.67 -27.35 -98.54 -27.35 -188.27L100.00 396.64c0 -89.73 0 -134.59 27.35 -188.27a185.40 185.40 0 0 1 81.02 -81.02c53.67 -27.35 98.54 -27.35 188.27 -27.35Z" fill="url(#bg)" filter="url(#shadow)"/>
+  <g clip-path="url(#clip)">
+    <rect x="100" y="100" width="824" height="460" fill="url(#glow)"/>
+  </g>
+  <path d="M627.36 100.00c89.73 0 134.59 0 188.27 27.35a185.40 185.40 0 0 1 81.02 81.02c27.35 53.67 27.35 98.54 27.35 188.27L924.00 627.36c0 89.73 0 134.59 -27.35 188.27a185.40 185.40 0 0 1 -81.02 81.02c-53.67 27.35 -98.54 27.35 -188.27 27.35L396.64 924.00c-89.73 0 -134.59 0 -188.27 -27.35a185.40 185.40 0 0 1 -81.02 -81.02c-27.35 -53.67 -27.35 -98.54 -27.35 -188.27L100.00 396.64c0 -89.73 0 -134.59 27.35 -188.27a185.40 185.40 0 0 1 81.02 -81.02c53.67 -27.35 98.54 -27.35 188.27 -27.35Z" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="3"/>
+  <g fill="url(#ink)" filter="url(#lift)">
+    <path  d="M488.50 404.37C468.29 442.44 444.32 470.64 396.85 511.53C369.59 482.86 352.20 466.88 319.77 440.56L243.63 493.67C277.94 521.40 299.09 542.08 338.57 588.61C376.64 632.79 399.20 663.81 429.75 713.63L512.94 649.24C490.38 618.22 479.57 604.59 461.24 582.50C528.45 524.69 556.18 490.85 607.88 401.08C620.10 379.46 621.98 376.64 629.97 369.12L577.80 310.37C568.87 313.66 561.35 315.07 549.13 315.07L277.47 315.54C236.58 315.54 226.24 315.07 206.03 311.78L206.03 408.13C224.36 405.78 224.36 405.78 276.06 405.31Z"/>
+    <path d="M650 300h96v232h82L698 692 568 532h82z"/>
+  </g>
+</svg>
