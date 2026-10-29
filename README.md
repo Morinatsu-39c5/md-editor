@@ -88,7 +88,13 @@ iPad 版已移到单独的仓库 `../マークダウン-iPad`。它复制了这�
 
 **连续互通（Handoff）**：在 Mac 上打开 iCloud 云盘里的 Markdown 文件时，iPad 的 Dock / App 切换器里会出现接力图标，点一下即可在 iPad 版打开同一个文件，并滚到 Mac 窗口当前显示的位置。只有 iCloud 云盘中的文件会被接力，只支持 Mac → iPad，两台设备需登录同一 Apple 账户并打开“接力”。
 
-接力要求两边的 App 由同一开发者团队签名。`make` 会用 Makefile 中 `SIGN_ID`（默认 `Apple Development: aloxhydrogen@icloud.com (K7S738U5U9)`，团队 `RP988NK65J`）对应的本机证书签名，可以用 `make SIGN_ID="…"` 换成别的证书；本机没有该证书时退回临时签名（ad hoc），此时接力不可用。用 `codesign -dv build/MDEditor.app` 可以查看 TeamIdentifier。
+接力要求两边的 App 由同一开发者团队签名，而且签名里要带团队 entitlement（`resources/MDEditor.entitlements`），macOS 只有在 App 内嵌了对应的描述文件（provisioning profile）时才允许这样签名的 App 启动。`make` 的做法：
+
+- 用 Makefile 中 `SIGN_ID`（默认 `Apple Development: aloxhydrogen@icloud.com (K7S738U5U9)`，团队 `RP988NK65J`）对应的本机证书签名，可以用 `make SIGN_ID="…"` 换成别的证书；
+- 在 `~/Library/Developer/Xcode/UserData/Provisioning Profiles` 里找 `RP988NK65J.local.mdeditor.app` 的未过期描述文件（`tools/find_profile.sh`），找到就嵌入为 `Contents/embedded.provisionprofile` 并带 entitlements 签名；
+- 找不到描述文件时只用证书签名、不带 entitlements（App 照常可用，只是不能接力）；连证书也没有时退回临时签名（ad hoc）。
+
+描述文件含本机设备号，不放进仓库。免费开发者团队的描述文件 **7 天就过期**：过期后运行 `make profile`（用 `tools/profile-helper` 这个小工程让 Xcode 重新生成，需要已安装 XcodeGen 并在 Xcode 里登录 Apple 账户），它会重新签名，然后再 `make install`。已安装的 App 内嵌的描述文件过期后，macOS 可能拒绝启动它，届时同样重新 `make profile && make install` 即可。用 `codesign -d --entitlements - /Applications/MDEditor.app` 可以查看签名里的 entitlements。
 
 ## 代码结构
 

@@ -1,0 +1,19 @@
+# Only used by `make profile`: building this makes Xcode create (or renew) the
+# provisioning profile for local.mdeditor.app, which the real app embeds.
+name: ProfileHelper
+options:
+  deploymentTarget:
+    macOS: "12.0"
+targets:
+  ProfileHelper:
+    type: application
+    platform: macOS
+    sources: [App]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.mdeditor.app
+        DEVELOPMENT_TEAM: RP988NK65J
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_ENTITLEMENTS: App/App.entitlements
