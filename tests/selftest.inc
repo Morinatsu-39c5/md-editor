@@ -1377,6 +1377,59 @@ static void st_handoff_tests(void (^next)(void)) {
     });
 }
 
+/* ---- Handoff, iPad → Mac: continuing the activity opens the file at the line ---- */
+
+static void st_handoff_receive_tests(void (^next)(void)) {
+    snprintf(g_mobile_docs, sizeof g_mobile_docs, "%s/icloud/Library/Mobile Documents", g_st_dir);
+    ST_CHECK(!handoff_local_path("../x.md") && !handoff_local_path("/etc/x.md") && !handoff_local_path("a/../../b.md") &&
+                 handoff_local_path("com~apple~CloudDocs/笔记/接力.md"),
+             "only plain relative iCloud paths are accepted");
+    ST_CHECK(handoff_receive("com~apple~CloudDocs/笔记/图.png", 0) == HO_BAD, "only Markdown files are opened");
+    ST_CHECK(handoff_receive("com~apple~CloudDocs/笔记/没有这个.md", 0) == HO_MISSING, "a file that is not in iCloud Drive is reported");
+    id act = send1(send(C("NSUserActivity"), "alloc"), "initWithActivityType:", NSS("local.mdeditor.document"));
+    id keys[3] = {NSS("path"), NSS("line"), NSS("v")};
+    id vals[3] = {NSS("com~apple~CloudDocs/笔记/接力.md"), num_d(150.25), num_l(1)};
+    send1(act, "setUserInfo:", dict(keys, vals, 3));
+    BOOL will = app_willContinueActivity(g_app_delegate, S("application:willContinueUserActivityWithType:"), NSApp, NSS("local.mdeditor.document"));
+    BOOL ok = app_continueActivity(g_app_delegate, S("application:continueUserActivity:restorationHandler:"), NSApp, act, nil);
+    id other = send1(send(C("NSUserActivity"), "alloc"), "initWithActivityType:", NSS("com.example.other"));
+    BOOL no = app_continueActivity(g_app_delegate, S("application:continueUserActivity:restorationHandler:"), NSApp, other, nil);
+    release(act);
+    release(other);
+    Doc *d = g_docs;
+    ST_CHECK(will && ok && !no && d->path && strstr(UTF8(d->path), "笔记/接力.md"), "continuing the activity opens the iCloud file");
+    st_after(1.0, ^{
+        double top = st_editor_top(d);
+        ST_CHECK(top > 149.7 && top < 150.8, "… at the handed-off line (editor top %.2f, want 150.25)", top);
+        st_js(d, "mdTopLine().toFixed(2)", ^(const char *pv) {
+            ST_CHECK(atof(pv) > 148.5 && atof(pv) < 152, "… in the preview too (%s)", pv);
+            set_mode(d, MODE_PREVIEW);
+            st_after(0.6, ^{
+                int n = 0;
+                for (Doc *x = g_docs; x; x = x->next) n++;
+                ST_CHECK(handoff_receive("com~apple~CloudDocs/笔记/接力.md", 250) == HO_OPENED, "a second handoff to an open file");
+                int n2 = 0;
+                for (Doc *x = g_docs; x; x = x->next) n2++;
+                st_after(0.8, ^{
+                    st_js(d, "mdTopLine().toFixed(2)", ^(const char *pv2) {
+                        ST_CHECK(n2 == n && atof(pv2) > 248.5 && atof(pv2) < 252, "… reuses its window and jumps there in reading mode (%s)", pv2);
+                        id appm = send(MSG(id, long)(send(NSApp, "mainMenu"), S("itemAtIndex:"), 0), "submenu");
+                        id mk = nil;
+                        for (long i = 0; i < getL(appm, "numberOfItems"); i++)
+                            if (MSG(SEL)(MSG(id, long)(appm, S("itemAtIndex:"), i), S("action")) == S("makeDefaultApp:")) mk = MSG(id, long)(appm, S("itemAtIndex:"), i);
+                        ST_CHECK(mk != nil, "app menu offers 设为 Markdown 文件的默认应用");
+                        g_mobile_docs[0] = 0;
+                        set_mode(d, MODE_SPLIT);
+                        d->dirty = 0;
+                        send(d->window, "close");
+                        next();
+                    });
+                });
+            });
+        });
+    });
+}
+
 /* Insert table: a sheet asks for columns and rows. */
 static void st_table_tests(void (^next)(void)) {
     Doc *e = doc_new(1);
@@ -1758,7 +1811,7 @@ static void st_run(void) {
                         set_mode(d, MODE_PREVIEW);
                         st_after(1.0, ^{
                             st_snapshot_window(d, "4-reading.png");
-                            st_outline_tests(d, ^{ st_math_tests(d, ^{ st_sync_tests(d, ^{ st_mode_keep_tests(d, ^{ st_selection_tests(^{ st_prefs_tests(^{ st_look_tests(^{ st_lang_layout_tests(^{ st_table_tests(^{ st_format_state_tests(^{ st_find_tests(^{ st_shortcut_tests(^{ st_folder_tests(^{ st_remote_tests(^{ st_handoff_tests(^{ st_finish(); }); }); }); }); }); }); }); }); }); }); }); }); }); }); });
+                            st_outline_tests(d, ^{ st_math_tests(d, ^{ st_sync_tests(d, ^{ st_mode_keep_tests(d, ^{ st_selection_tests(^{ st_prefs_tests(^{ st_look_tests(^{ st_lang_layout_tests(^{ st_table_tests(^{ st_format_state_tests(^{ st_find_tests(^{ st_shortcut_tests(^{ st_folder_tests(^{ st_remote_tests(^{ st_handoff_tests(^{ st_handoff_receive_tests(^{ st_finish(); }); }); }); }); }); }); }); }); }); }); }); }); }); }); }); });
                         });
                     });
                 });

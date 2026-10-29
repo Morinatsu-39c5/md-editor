@@ -14,6 +14,12 @@ static const Tr TABLE[] = {
     /* app menu */
     {{"关于 MD Editor", "關於 MD Editor", "MD Editor について", "About MD Editor"}},
     {{"首选项…", "偏好設定…", "環境設定…", "Preferences…"}},
+    {{"设为 Markdown 文件的默认应用", "設為 Markdown 檔案的預設 App", "Markdown ファイルのデフォルト App にする", "Make Default App for Markdown Files"}},
+    {{"MD Editor 已是 Markdown 文件的默认应用。", "MD Editor 已是 Markdown 檔案的預設 App。", "MD Editor が Markdown ファイルのデフォルト App になりました。",
+      "MD Editor is now the default app for Markdown files."}},
+    {{"无法设为默认应用。", "無法設為預設 App。", "デフォルト App にできませんでした。", "Couldn’t make MD Editor the default app."}},
+    {{"在 iCloud 云盘中找不到“%s”。", "在 iCloud 雲碟中找不到「%s」。", "iCloud Drive に“%s”が見つかりません。", "“%s” couldn’t be found in iCloud Drive."}},
+    {{"无法从 iCloud 云盘下载“%s”。", "無法從 iCloud 雲碟下載「%s」。", "iCloud Drive から“%s”をダウンロードできませんでした。", "Couldn’t download “%s” from iCloud Drive."}},
     {{"服务", "服務", "サービス", "Services"}},
     {{"隐藏 MD Editor", "隱藏 MD Editor", "MD Editor を非表示", "Hide MD Editor"}},
     {{"隐藏其他", "隱藏其他", "ほかを非表示", "Hide Others"}},

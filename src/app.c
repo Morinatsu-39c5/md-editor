@@ -203,6 +203,8 @@ struct Doc {
     int find_bad;                 /* the regular expression does not compile */
     id activity;                  /* Handoff (iCloud Drive files only), or nil */
     int handoff_pending;          /* a reading-position update is queued */
+    int has_goto;                 /* goto_line is to be applied to the preview once it has loaded */
+    double goto_line;
     char tmp[1024];
     Doc *next;
 };
@@ -2946,6 +2948,10 @@ static void ctrl_didFinishNavigation(id self, SEL _cmd, id web, id nav) {
     d->loaded = 1;
     push_style(d); /* the settings may have changed while the page was loading */
     push_preview(d);
+    if (d->has_goto) { /* a Handoff reading position that arrived before the preview */
+        d->has_goto = 0;
+        preview_to(d, d->goto_line, 0);
+    }
 }
 
 static void ctrl_webProcessTerminated(id self, SEL _cmd, id web) {
@@ -5187,6 +5193,136 @@ static void app_openURLs(id self, SEL _cmd, id app, id urls) {
     }
 }
 
+/* ---- Handoff, iPad → Mac ----
+   The iPad app offers the same activity (local.mdeditor.document, {path, line, v}).
+   Continuing it opens the file in iCloud Drive (downloading it first if it is only
+   in the cloud) and shows the same source line at the top. */
+
+static char g_mobile_docs[1024]; /* the iCloud root; "" = ~/Library/Mobile Documents (the self-test points it elsewhere) */
+
+static id mobile_docs_root(void) {
+    return g_mobile_docs[0] ? NSS(g_mobile_docs) : send(NSS("~/Library/Mobile Documents"), "stringByExpandingTildeInPath");
+}
+
+/* the local file for a Handoff path such as "com~apple~CloudDocs/笔记/a.md"; nil unless it is a plain relative path */
+static id handoff_local_path(const char *rel) {
+    if (!rel || !rel[0] || rel[0] == '/') return nil;
+    for (const char *p = rel; *p;) { /* no ".." components */
+        const char *e = strchr(p, '/');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        if (n == 2 && p[0] == '.' && p[1] == '.') return nil;
+        p += n + (e ? 1 : 0);
+    }
+    return send1(mobile_docs_root(), "stringByAppendingPathComponent:", NSS(rel));
+}
+
+static Doc *doc_with_path(id path) {
+    id real = send(path, "stringByResolvingSymlinksInPath");
+    for (Doc *d = g_docs; d; d = d->next)
+        if (d->path && str_eq(send(d->path, "stringByResolvingSymlinksInPath"), real)) return d;
+    return NULL;
+}
+
+/* put fractional source line fline at the top of the editor and the preview */
+static void doc_show_line(Doc *d, double fline) {
+    if (fline < 0) fline = 0;
+    d->pv_top = fline;
+    d->pv_bottom = 0;
+    if (d->shown_e) scroll_editor_to(d, fline, 0);
+    if (d->loaded) preview_to(d, fline, 0);
+    else d->has_goto = 1, d->goto_line = fline;
+    follow_editor(d);
+}
+
+static void handoff_open_now(id path, double line) {
+    open_path(UTF8(path));
+    Doc *d = doc_with_path(path);
+    if (!d) return;
+    send1(d->window, "makeKeyAndOrderFront:", nil);
+    doc_show_line(d, line);
+}
+
+static void handoff_failed(const char *fmt, id path) {
+    char msg[1200];
+    snprintf(msg, sizeof msg, fmt, UTF8(send(path, "lastPathComponent")));
+    run_alert(msg, NULL, T("好"), NULL, NULL);
+}
+
+/* wait for iCloud to download the file (up to 60 s), then open it */
+static void handoff_wait(id path, double line, int tries) {
+    if (MSG(BOOL, id)(send(C("NSFileManager"), "defaultManager"), S("fileExistsAtPath:"), path)) {
+        handoff_open_now(path, line);
+        release(path);
+        return;
+    }
+    if (tries <= 0) {
+        handoff_failed(T("无法从 iCloud 云盘下载“%s”。"), path);
+        release(path);
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ handoff_wait(path, line, tries - 1); });
+}
+
+enum { HO_OPENED, HO_DOWNLOADING, HO_MISSING, HO_BAD };
+
+/* Open what another device handed off: relative iCloud path + 0-based line. */
+static int handoff_receive(const char *rel, double line) {
+    id path = handoff_local_path(rel);
+    if (!path || !has_ext(rel, MD_EXTS)) return HO_BAD;
+    if (MSG(BOOL, id)(send(C("NSFileManager"), "defaultManager"), S("fileExistsAtPath:"), path)) {
+        handoff_open_now(path, line);
+        return HO_OPENED;
+    }
+    /* only in the cloud so far: ask iCloud for it */
+    id err = nil;
+    if (!MSG(BOOL, id, id *)(send(C("NSFileManager"), "defaultManager"), S("startDownloadingUbiquitousItemAtURL:error:"), file_url(path), &err))
+        return HO_MISSING;
+    handoff_wait(send(path, "retain"), line, 120);
+    return HO_DOWNLOADING;
+}
+
+static BOOL app_willContinueActivity(id self, SEL _cmd, id app, id type) { return str_eq(type, NSS(HANDOFF_TYPE)); }
+
+static BOOL app_continueActivity(id self, SEL _cmd, id app, id activity, id handler) {
+    if (!str_eq(send(activity, "activityType"), NSS(HANDOFF_TYPE))) return NO;
+    id info = send(activity, "userInfo");
+    id rel = send1(info, "objectForKey:", NSS("path")), line = send1(info, "objectForKey:", NSS("line"));
+    if (!rel || !MSG(BOOL, Class)(rel, S("isKindOfClass:"), objc_getClass("NSString"))) return NO;
+    sendB(NSApp, "activateIgnoringOtherApps:", YES);
+    int r = handoff_receive(UTF8(rel), line ? getD(line, "doubleValue") : 0);
+    if (r == HO_MISSING) handoff_failed(T("在 iCloud 云盘中找不到“%s”。"), NSS(UTF8(rel)));
+    return r != HO_BAD;
+}
+
+/* ---- default app for Markdown files ---- */
+
+static id markdown_type(void) { return send1(C("UTType"), "typeWithIdentifier:", NSS("net.daringfireball.markdown")); }
+
+static int is_default_markdown_app(void) {
+    id url = send1(send(C("NSWorkspace"), "sharedWorkspace"), "URLForApplicationToOpenContentType:", markdown_type());
+    return url && str_eq(send(send(url, "URLByResolvingSymlinksInPath"), "path"),
+                         send(send(send(send(C("NSBundle"), "mainBundle"), "bundleURL"), "URLByResolvingSymlinksInPath"), "path"));
+}
+
+/* 设为 Markdown 文件的默认应用: so that double-clicking in Finder opens this app (macOS may ask to confirm) */
+static void app_makeDefault(id self, SEL _cmd, id sender) {
+    void (^done)(id) = ^(id err) {
+        send(err, "retain");
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (err) run_alert(T("无法设为默认应用。"), UTF8(send(err, "localizedDescription")), T("好"), NULL, NULL);
+            else run_alert(T("MD Editor 已是 Markdown 文件的默认应用。"), NULL, T("好"), NULL, NULL);
+            release(err);
+        });
+    };
+    MSG(void, id, id, void *)(send(C("NSWorkspace"), "sharedWorkspace"), S("setDefaultApplicationAtURL:toOpenContentType:completionHandler:"),
+                              send(send(C("NSBundle"), "mainBundle"), "bundleURL"), markdown_type(), (void *)done);
+}
+
+static BOOL app_validateMenuItem(id self, SEL _cmd, id item) {
+    if (MSG(SEL)(item, S("action")) == S("makeDefaultApp:")) sendL(item, "setState:", is_default_markdown_app());
+    return YES;
+}
+
 #ifdef MD_SELFTEST
 #include "../tests/selftest.inc"
 #endif
@@ -5239,6 +5375,7 @@ static void build_menus(void) {
     menu_item(app, T("关于 MD Editor"), "orderFrontStandardAboutPanel:", NULL, 0, 0);
     sep(app);
     menu_item(app, T("首选项…"), "showPreferences:", ",", 0, 0);
+    menu_item(app, T("设为 Markdown 文件的默认应用"), "makeDefaultApp:", NULL, 0, 0);
     sep(app);
     id services = submenu(app, T("服务"));
     send1(NSApp, "setServicesMenu:", services);
@@ -5497,6 +5634,10 @@ static void register_classes(void) {
     add_method(app, "application:openURLs:", app_openURLs, "v@:@@");
     add_method(app, "applicationShouldTerminate:", app_shouldTerminate, "Q@:@");
     add_method(app, "applicationShouldHandleReopen:hasVisibleWindows:", app_shouldReopen, "B@:@B");
+    add_method(app, "application:willContinueUserActivityWithType:", app_willContinueActivity, "B@:@@");
+    add_method(app, "application:continueUserActivity:restorationHandler:", app_continueActivity, "B@:@@@?");
+    add_method(app, "makeDefaultApp:", app_makeDefault, "v@:@");
+    add_method(app, "validateMenuItem:", app_validateMenuItem, "B@:@");
     add_method(app, "applicationSupportsSecureRestorableState:", app_secureRestorable, "B@:@");
     add_method(app, "newDocument:", app_newDocument, "v@:@");
     add_method(app, "openDocument:", app_openDocument, "v@:@");

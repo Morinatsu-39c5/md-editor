@@ -98,6 +98,7 @@ selftest: all
 	plutil -replace CFBundleIdentifier -string local.mdeditor.selftest build/selftest/MDEditor.app/Contents/Info.plist
 	@# the test copy must never become the handler for Markdown files
 	plutil -remove CFBundleDocumentTypes build/selftest/MDEditor.app/Contents/Info.plist
+	plutil -replace CFBundleName -string "MD Editor 测试版" build/selftest/MDEditor.app/Contents/Info.plist
 	@$(LSREGISTER) -u build/selftest/MDEditor.app 2>/dev/null || true
 	$(CC) $(CFLAGS) -DMD_SELFTEST -o build/selftest/MDEditor.app/Contents/MacOS/MDEditor $(APP_SRC) $(LDFLAGS)
 	cp resources/sample.md build/selftest/sample.md
@@ -109,7 +110,8 @@ selftest: all
 	@python3 -m http.server $(TEST_PORT) --bind 127.0.0.1 --directory build/selftest/web >/dev/null 2>&1 & echo $$! > build/selftest/http.pid; sleep 1
 	MD_SELFTEST_DIR="$(CURDIR)/build/selftest" MD_SELFTEST_DOC="$(CURDIR)/build/selftest/sample.md" \
 	  MD_SELFTEST_HTTP="http://127.0.0.1:$(TEST_PORT)" \
-	  build/selftest/MDEditor.app/Contents/MacOS/MDEditor; status=$$?; kill $$(cat build/selftest/http.pid) 2>/dev/null; exit $$status
+	  build/selftest/MDEditor.app/Contents/MacOS/MDEditor; status=$$?; kill $$(cat build/selftest/http.pid) 2>/dev/null; \
+	  $(LSREGISTER) -u build/selftest/MDEditor.app 2>/dev/null; exit $$status
 	@cat build/selftest/report.txt
 	@grep -q "SELFTEST OK" build/selftest/report.txt
 

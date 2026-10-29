@@ -86,7 +86,9 @@ make run
 
 iPad 版已移到单独的仓库 `../マークダウン-iPad`。它复制了这里的 `src/`（除 `app.c`）和 `resources/` 中的共用文件，两边各自维护。
 
-**连续互通（Handoff）**：在 Mac 上打开 iCloud 云盘里的 Markdown 文件时，iPad 的 Dock / App 切换器里会出现接力图标，点一下即可在 iPad 版打开同一个文件，并滚到 Mac 窗口当前显示的位置。只有 iCloud 云盘中的文件会被接力，只支持 Mac → iPad，两台设备需登录同一 Apple 账户并打开“接力”。
+**连续互通（Handoff），双向**：在 Mac 上打开 iCloud 云盘里的 Markdown 文件时，iPad 的 Dock / App 切换器里会出现接力图标，点一下即可在 iPad 版打开同一个文件，并滚到 Mac 窗口当前显示的位置；反过来，iPad 版里正在看的 iCloud 云盘文件，也会出现在 Mac 的程序坞里，点一下就在 Mac 上打开并停在同一行（文件还没下载到这台 Mac 时会先从 iCloud 下载）。只有 iCloud 云盘中的文件会被接力，两台设备需登录同一 Apple 账户并打开“接力”。
+
+接力只对 MD Editor 自己打开的文件有效。如果在访达里双击 .md 文件打开的是别的 App（例如 Xcode），请先选择“MD Editor → 设为 Markdown 文件的默认应用”（菜单项打勾表示已是默认）。
 
 接力要求两边的 App 由同一开发者团队签名，而且签名里要带团队 entitlement（`resources/MDEditor.entitlements`），macOS 只有在 App 内嵌了对应的描述文件（provisioning profile）时才允许这样签名的 App 启动。`make` 的做法：
 
