@@ -2133,6 +2133,8 @@ static void remote_failed(Doc *d, const char *why) {
     MSG(void, id, void *)(a, S("beginSheetModalForWindow:completionHandler:"), d->window, (void *)done);
 }
 
+static void doc_show_line(Doc *d, double fline);
+
 static void remote_done(Doc *d, id data, id resp, id err) {
     d->downloading = 0;
     sendB(d->tv, "setEditable:", YES);
@@ -2174,6 +2176,8 @@ static void remote_done(Doc *d, id data, id resp, id err) {
     if (d->loaded) load_preview_shell(d); /* base URL for relative images */
     set_text(d, str);
     update_title(d);
+    if (d->has_goto) doc_show_line(d, d->goto_line); /* handed off from another device */
+    handoff_update(d);
 }
 
 /* Open a Markdown file from the web in a window. It stays unsaved: saving asks where to put it. */
@@ -2706,11 +2710,14 @@ static BOOL ctrl_windowShouldClose(id self, SEL _cmd, id sender) {
 }
 
 /* ---- Handoff (Mac → iPad) ----
-   A document in iCloud Drive is offered to the user's other devices as
-   activity "local.mdeditor.document" with userInfo {path, line, v}: path is
-   the part after ".../Library/Mobile Documents/" (real path, not percent-encoded),
-   line the 0-based source line at the top of the window (fractional), v = 1.
-   Only the key window's activity is current; other files are not offered. */
+   A document is offered to the user's other devices as activity
+   "local.mdeditor.document" with userInfo {path or url, line, v}:
+   - path: for a file in iCloud Drive, the part after ".../Library/Mobile Documents/"
+     (real path, not percent-encoded);
+   - url: for a document opened from the web and not saved locally yet, the
+     http(s) address it was downloaded from (after raw_url);
+   line is the 0-based source line at the top of the window (fractional), v = 1.
+   Only the key window's activity is current; other documents are not offered. */
 
 #define HANDOFF_TYPE "local.mdeditor.document"
 
@@ -2732,19 +2739,30 @@ static double handoff_line(Doc *d) {
     return (double)editor_top_line(d, 0, &frac, &total, &bottom) + frac;
 }
 
+/* what the window offers: its iCloud path ("path"), its web address ("url"), or nil */
+static id handoff_target(Doc *d, const char **key) {
+    if (d->path) {
+        *key = "path";
+        return icloud_rel_path(d->path);
+    }
+    *key = "url";
+    return d->remote && !d->downloading ? d->remote : nil;
+}
+
 static void handoff_fill(Doc *d) {
-    id rel = d->activity ? icloud_rel_path(d->path) : nil;
-    if (!rel) return;
-    id keys[3] = {NSS("path"), NSS("line"), NSS("v")};
-    id vals[3] = {rel, num_d(handoff_line(d)), num_l(1)};
+    const char *key;
+    id target = d->activity ? handoff_target(d, &key) : nil;
+    if (!target) return;
+    id keys[3] = {NSS(key), NSS("line"), NSS("v")};
+    id vals[3] = {target, num_d(handoff_line(d)), num_l(1)};
     send1(d->activity, "setUserInfo:", dict(keys, vals, 3));
     sendB(d->activity, "setNeedsSave:", YES);
 }
 
 /* (re)create or drop the window's activity after its file changed; current if the window is key */
 static void handoff_update(Doc *d) {
-    id rel = icloud_rel_path(d->path);
-    if (!rel) {
+    const char *key;
+    if (!handoff_target(d, &key)) {
         if (d->activity) {
             send(d->activity, "invalidate");
             release(d->activity);
@@ -2758,7 +2776,7 @@ static void handoff_update(Doc *d) {
         sendB(d->activity, "setEligibleForSearch:", NO);
         sendB(d->activity, "setEligibleForPublicIndexing:", NO);
     }
-    send1(d->activity, "setTitle:", send(d->path, "lastPathComponent"));
+    send1(d->activity, "setTitle:", d->path ? send(d->path, "lastPathComponent") : remote_name(d));
     handoff_fill(d);
     if (getB(d->window, "isKeyWindow")) send(d->activity, "becomeCurrent");
 }
@@ -5229,8 +5247,9 @@ static void doc_show_line(Doc *d, double fline) {
     d->pv_top = fline;
     d->pv_bottom = 0;
     if (d->shown_e) scroll_editor_to(d, fline, 0);
+    d->has_goto = !d->loaded; /* else applied when the preview has loaded */
+    d->goto_line = fline;
     if (d->loaded) preview_to(d, fline, 0);
-    else d->has_goto = 1, d->goto_line = fline;
     follow_editor(d);
 }
 
@@ -5281,13 +5300,39 @@ static int handoff_receive(const char *rel, double line) {
     return HO_DOWNLOADING;
 }
 
+/* A document handed off by web address: reuse an unchanged window that has it,
+   else download it; either way show line `line` (once downloaded). Returns 0 for
+   anything but an http(s) address with a host. */
+static int handoff_receive_url(const char *text, double line) {
+    id url = send1(C("NSURL"), "URLWithString:", NSS(text));
+    const char *scheme = url ? UTF8(send(send(url, "scheme"), "lowercaseString")) : "";
+    if (!url || (strcmp(scheme, "http") && strcmp(scheme, "https")) || !send(url, "host") || !slen(send(url, "host"))) return 0;
+    url = raw_url(url);
+    id key = send(url, "absoluteString");
+    open_remote(url); /* shows the window that already has it, or starts the download */
+    for (Doc *d = g_docs; d; d = d->next) {
+        if (!d->remote || !str_eq(d->remote, key)) continue;
+        send1(d->window, "makeKeyAndOrderFront:", nil);
+        if (d->downloading) d->has_goto = 1, d->goto_line = line < 0 ? 0 : line; /* applied in remote_done */
+        else doc_show_line(d, line);
+        break;
+    }
+    return 1;
+}
+
 static BOOL app_willContinueActivity(id self, SEL _cmd, id app, id type) { return str_eq(type, NSS(HANDOFF_TYPE)); }
 
 static BOOL app_continueActivity(id self, SEL _cmd, id app, id activity, id handler) {
     if (!str_eq(send(activity, "activityType"), NSS(HANDOFF_TYPE))) return NO;
     id info = send(activity, "userInfo");
     id rel = send1(info, "objectForKey:", NSS("path")), line = send1(info, "objectForKey:", NSS("line"));
-    if (!rel || !MSG(BOOL, Class)(rel, S("isKindOfClass:"), objc_getClass("NSString"))) return NO;
+    id web = send1(info, "objectForKey:", NSS("url"));
+    Class str = objc_getClass("NSString");
+    if (!rel || !MSG(BOOL, Class)(rel, S("isKindOfClass:"), str)) { /* no iCloud path: a document from the web? */
+        if (!web || !MSG(BOOL, Class)(web, S("isKindOfClass:"), str)) return NO;
+        sendB(NSApp, "activateIgnoringOtherApps:", YES);
+        return handoff_receive_url(UTF8(web), line ? getD(line, "doubleValue") : 0) ? YES : NO;
+    }
     sendB(NSApp, "activateIgnoringOtherApps:", YES);
     int r = handoff_receive(UTF8(rel), line ? getD(line, "doubleValue") : 0);
     if (r == HO_MISSING) handoff_failed(T("在 iCloud 云盘中找不到“%s”。"), NSS(UTF8(rel)));

@@ -1430,6 +1430,86 @@ static void st_handoff_receive_tests(void (^next)(void)) {
     });
 }
 
+/* ---- Handoff for documents opened from the web: {url, line, v} ---- */
+
+static void st_handoff_url_tests(void (^next)(void)) {
+    const char *base = getenv("MD_SELFTEST_HTTP");
+    if (!base) { next(); return; }
+    char url[512];
+    snprintf(url, sizeof url, "%s/docs/long.md", base);
+    char *url_c = strdup(url);
+    open_remote(parse_remote(url));
+    Doc *d = g_docs;
+    ST_CHECK(!d->activity, "nothing is offered while downloading");
+    st_after(1.5, ^{
+        id info = d->activity ? send(d->activity, "userInfo") : nil;
+        id u = send1(info, "objectForKey:", NSS("url"));
+        ST_CHECK(d->activity && u && !strcmp(UTF8(u), url_c) && !send1(info, "objectForKey:", NSS("path")) &&
+                     !strcmp(UTF8(send(d->activity, "title")), "long.md"),
+                 "a downloaded document is offered by url, without path (%s)", u ? UTF8(u) : "nil");
+        st_scroll_editor_to_line(d, 100);
+        st_after(0.8, ^{
+            double l = atof(st_ui_str(d, "line"));
+            ST_CHECK(l > 99.5 && l < 100.5, "… with the reading position (%s)", st_ui_str(d, "line"));
+            /* receiving: the same address in an unchanged window jumps there */
+            int n = st_doc_count();
+            id act = send1(send(C("NSUserActivity"), "alloc"), "initWithActivityType:", NSS("local.mdeditor.document"));
+            id keys[3] = {NSS("url"), NSS("line"), NSS("v")};
+            id vals[3] = {NSS(url_c), num_d(250.5), num_l(1)};
+            send1(act, "setUserInfo:", dict(keys, vals, 3));
+            BOOL ok = app_continueActivity(g_app_delegate, S("application:continueUserActivity:restorationHandler:"), NSApp, act, nil);
+            release(act);
+            st_after(0.8, ^{
+                double top = st_editor_top(d);
+                ST_CHECK(ok && st_doc_count() == n && top > 250 && top < 251, "receiving its url reuses the window and jumps (editor top %.2f)", top);
+                /* a fresh download from a handoff: scrolls after it arrives */
+                d->dirty = 1; /* an edited window is not reused */
+                id act2 = send1(send(C("NSUserActivity"), "alloc"), "initWithActivityType:", NSS("local.mdeditor.document"));
+                id keys2[3] = {NSS("url"), NSS("line"), NSS("v")};
+                id vals2[3] = {NSS(url_c), num_d(120), num_l(1)};
+                send1(act2, "setUserInfo:", dict(keys2, vals2, 3));
+                app_continueActivity(g_app_delegate, S("application:continueUserActivity:restorationHandler:"), NSApp, act2, nil);
+                release(act2);
+                Doc *e = g_docs;
+                ST_CHECK(e != d && e->downloading, "… an edited window is left alone: a new download starts");
+                st_after(1.8, ^{
+                    double t2 = st_editor_top(e);
+                    st_js(e, "mdTopLine().toFixed(2)", ^(const char *pv) {
+                        ST_CHECK(t2 > 119.5 && t2 < 120.5 && atof(pv) > 118.5 && atof(pv) < 121.5,
+                                 "… and shows the handed-off line once downloaded (editor %.2f, preview %s)", t2, pv);
+                        id bad = send1(send(C("NSUserActivity"), "alloc"), "initWithActivityType:", NSS("local.mdeditor.document"));
+                        id kb[2] = {NSS("url"), NSS("line")};
+                        id vb[2] = {NSS("file:///etc/hosts"), num_d(0)};
+                        send1(bad, "setUserInfo:", dict(kb, vb, 2));
+                        int before = st_doc_count();
+                        BOOL r = app_continueActivity(g_app_delegate, S("application:continueUserActivity:restorationHandler:"), NSApp, bad, nil);
+                        release(bad);
+                        ST_CHECK(!r && st_doc_count() == before, "only http(s) urls are accepted");
+                        /* saved locally: path rules (outside iCloud Drive: no longer offered; inside: offered by path) */
+                        char out[1300];
+                        snprintf(out, sizeof out, "%s/handoff-url-local.md", g_st_dir);
+                        unlink(out);
+                        doc_write(e, NSS(out));
+                        ST_CHECK(!e->activity, "saved outside iCloud Drive: no longer offered");
+                        snprintf(out, sizeof out, "%s/icloud/Library/Mobile Documents/com~apple~CloudDocs/笔记/从网上.md", g_st_dir);
+                        unlink(out);
+                        doc_write(d, NSS(out));
+                        id info2 = d->activity ? send(d->activity, "userInfo") : nil;
+                        ST_CHECK(info2 && !send1(info2, "objectForKey:", NSS("url")) &&
+                                     !strcmp(UTF8(send1(info2, "objectForKey:", NSS("path"))), "com~apple~CloudDocs/笔记/从网上.md"),
+                                 "saved into iCloud Drive: offered by path instead");
+                        free(url_c);
+                        e->dirty = d->dirty = 0;
+                        send(e->window, "close");
+                        send(d->window, "close");
+                        next();
+                    });
+                });
+            });
+        });
+    });
+}
+
 /* Insert table: a sheet asks for columns and rows. */
 static void st_table_tests(void (^next)(void)) {
     Doc *e = doc_new(1);
@@ -1811,7 +1891,7 @@ static void st_run(void) {
                         set_mode(d, MODE_PREVIEW);
                         st_after(1.0, ^{
                             st_snapshot_window(d, "4-reading.png");
-                            st_outline_tests(d, ^{ st_math_tests(d, ^{ st_sync_tests(d, ^{ st_mode_keep_tests(d, ^{ st_selection_tests(^{ st_prefs_tests(^{ st_look_tests(^{ st_lang_layout_tests(^{ st_table_tests(^{ st_format_state_tests(^{ st_find_tests(^{ st_shortcut_tests(^{ st_folder_tests(^{ st_remote_tests(^{ st_handoff_tests(^{ st_handoff_receive_tests(^{ st_finish(); }); }); }); }); }); }); }); }); }); }); }); }); }); }); }); });
+                            st_outline_tests(d, ^{ st_math_tests(d, ^{ st_sync_tests(d, ^{ st_mode_keep_tests(d, ^{ st_selection_tests(^{ st_prefs_tests(^{ st_look_tests(^{ st_lang_layout_tests(^{ st_table_tests(^{ st_format_state_tests(^{ st_find_tests(^{ st_shortcut_tests(^{ st_folder_tests(^{ st_remote_tests(^{ st_handoff_tests(^{ st_handoff_receive_tests(^{ st_handoff_url_tests(^{ st_finish(); }); }); }); }); }); }); }); }); }); }); }); }); }); }); }); }); });
                         });
                     });
                 });

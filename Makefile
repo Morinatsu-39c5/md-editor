@@ -107,6 +107,7 @@ selftest: all
 	@printf '# Remote\n\n![pic](img.png)\n\n[other](other.md)\n' > build/selftest/web/docs/remote.md
 	@printf '# Other\n' > build/selftest/web/docs/other.md
 	@cp resources/icon/AppIcon-1024.png build/selftest/web/docs/img.png
+	@for i in $$(seq 1 300); do printf '第 %d 段\n\n' $$i; done > build/selftest/web/docs/long.md
 	@python3 -m http.server $(TEST_PORT) --bind 127.0.0.1 --directory build/selftest/web >/dev/null 2>&1 & echo $$! > build/selftest/http.pid; sleep 1
 	MD_SELFTEST_DIR="$(CURDIR)/build/selftest" MD_SELFTEST_DOC="$(CURDIR)/build/selftest/sample.md" \
 	  MD_SELFTEST_HTTP="http://127.0.0.1:$(TEST_PORT)" \
