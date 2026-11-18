@@ -82,6 +82,27 @@ make run
 
 “帮助 → Markdown 语法示例”里有一份完整的演示文档。
 
+## Windows 版
+
+`win/` 是 Windows 版：同样用 C 编写，直接调用 Win32 API。Markdown 解析、LaTeX 公式、编辑器语法高亮和界面翻译与 Mac 版共用 `src/` 中的同一份代码（`src/app.c` 除外），预览的 CSS / JS 和示例文档也共用 `resources/`。
+
+- 编辑器是系统自带的 RichEdit 控件（支持输入法、撤销 / 重做），预览是 Microsoft Edge WebView2（Windows 11 自带，Windows 10 一般也已安装）
+- 支持：文件 / 文件夹（资源管理器、自动刷新）/ 网址打开，大纲，三种视图和双向同步滚动，选区同步，列表续写，格式快捷键与工具栏状态，查找与替换（含正则），插入表格 / 链接 / 图片，拖入文件、粘贴截图（保存到 `assets/`），任务复选框，导出 HTML / PDF，打印，深色模式，四种界面语言，多窗口
+- 暂不支持：首选项窗口（字体、颜色、透明度、自定义快捷键）、标签页、接力（Handoff）
+
+**构建**：需要 Visual Studio 2022 或“Build Tools for Visual Studio 2022”（勾选“使用 C++ 的桌面开发”）。第一次构建会从 nuget.org 下载 WebView2 SDK。
+
+```bat
+win\build.bat        :: 生成 build\win\MDEditor\MDEditor.exe
+win\build.bat run    :: 构建并启动
+win\build.bat test   :: 解析器和翻译表测试
+win\build.bat dist   :: 打包为 build\win\MDEditor-windows-x64.zip
+```
+
+`MDEditor.exe` 需要和旁边的 `resources\` 文件夹放在一起。设置保存在注册表 `HKCU\Software\MDEditor`。Windows 快捷键用 Ctrl 代替 ⌘、Alt 代替 ⌥（例如分栏 Ctrl+Alt+2，替换 Ctrl+H，查找下一个 F3，全屏 F11）。
+
+图标 `resources/AppIcon.ico` 由 `make icon` 生成的 `build/AppIcon.iconset` 打包而成：`powershell -File tools\make_ico.ps1`。
+
 ## iPad 版
 
 iPad 版已移到单独的仓库 `../マークダウン-iPad`。它复制了这里的 `src/`（除 `app.c`）和 `resources/` 中的共用文件，两边各自维护。
@@ -107,6 +128,7 @@ src/i18n.c       界面文字的翻译（简体中文为键，繁體中文 / 日
 src/highlight.c  编辑器语法高亮的分词器
 src/app.c        Cocoa 界面（窗口、编辑器、预览、菜单、工具栏、导出）
 src/buf.c        动态字符串缓冲区
+win/             Windows 版（Win32 + RichEdit + WebView2）
 resources/       预览用的 CSS / JS、Info.plist、示例文档
 tests/           解析器单元测试和界面自测
 tools/mdrender.c 命令行转换工具

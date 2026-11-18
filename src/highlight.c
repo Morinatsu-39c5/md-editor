@@ -235,7 +235,9 @@ int hl_scan(const char *s, int len, HlSpan **out) {
                     add(&sp, i + ind, r, HL_MARKER);
                 }
             }
-        } else if (ind < 4 && tl >= 3 && (t[0] == '`' || t[0] == '~') && run_of(t, 0, tl, t[0]) >= 3) {
+        } else if (ind < 4 && tl >= 3 && (t[0] == '`' || t[0] == '~') && run_of(t, 0, tl, t[0]) >= 3 &&
+                   /* a backtick fence's info string has no backticks (CommonMark): ```` `x` ```` is inline code */
+                   !(t[0] == '`' && memchr(t + run_of(t, 0, tl, '`'), '`', (size_t)(tl - run_of(t, 0, tl, '`'))))) {
             in_fence = 1;
             fence_c = t[0];
             fence_n = run_of(t, 0, tl, t[0]);

@@ -245,6 +245,20 @@ static const Tr TABLE[] = {
     {{"更改后立即生效。文件对话框等由系统提供的文字会在下次打开 App 时切换。", "變更後立即生效。檔案對話框等由系統提供的文字會在下次打開 App 時切換。",
       "変更はすぐに反映されます。ファイルダイアログなどシステムが表示する文字は、次回 App を開いたときに切り替わります。",
       "Changes apply right away. Text provided by macOS, such as file dialogs, switches the next time you open the app."}},
+    /* Windows */
+    {{"需要 %s 才能显示预览。", "需要 %s 才能顯示預覽。", "プレビューを表示するには %s が必要です。", "%s is needed to show the preview."}},
+    {{"编辑器仍可使用。可以从微软网站免费下载 WebView2 运行时。", "編輯器仍可使用。可以從微軟網站免費下載 WebView2 執行階段。",
+      "エディタは引き続き使用できます。WebView2 ランタイムは Microsoft の Web サイトから無料でダウンロードできます。",
+      "The editor still works. The WebView2 Runtime is a free download from Microsoft."}},
+    {{"Markdown 文件", "Markdown 檔案", "Markdown ファイル", "Markdown Files"}},
+    {{"HTML 文件", "HTML 檔案", "HTML ファイル", "HTML Files"}},
+    {{"PDF 文件", "PDF 檔案", "PDF ファイル", "PDF Files"}},
+    {{"所有文件", "所有檔案", "すべてのファイル", "All Files"}},
+    {{"在资源管理器中显示", "在檔案總管中顯示", "エクスプローラーで表示", "Show in File Explorer"}},
+    {{"移到回收站", "移到資源回收筒", "ごみ箱に移動", "Move to Recycle Bin"}},
+    {{"要将“%s”移到回收站吗？", "要將「%s」移到資源回收筒嗎？", "“%s”をごみ箱に移動しますか？", "Move “%s” to the Recycle Bin?"}},
+    {{"之后可以在回收站中找回。", "之後可以在資源回收筒中找回。", "あとでごみ箱から元に戻せます。", "You can restore it from the Recycle Bin later."}},
+    {{"无法移到回收站。", "無法移到資源回收筒。", "ごみ箱に移動できませんでした。", "Couldn’t move it to the Recycle Bin."}},
 };
 
 enum { NTABLE = (int)(sizeof TABLE / sizeof *TABLE) };

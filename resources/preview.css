@@ -122,8 +122,8 @@ nav.toc .toc-h4 { padding-left: 3em; } nav.toc .toc-h5 { padding-left: 4em; } na
 .footnote-ref a { padding: 0 .1em; }
 :target { scroll-margin-top: 16px; }
 
-/* LaTeX math (MathML, rendered with the system's STIX Two Math) */
-math { font-family: "STIX Two Math", math; font-size: 1.12em; }
+/* LaTeX math (MathML, rendered with the system's STIX Two Math; Cambria Math on Windows) */
+math { font-family: "STIX Two Math", "Cambria Math", math; font-size: 1.12em; }
 .math-display { margin: 0 0 1em; padding: 0.2em 0; overflow-x: auto; overflow-y: hidden; }
 .math-display math { margin: 0; }
 merror { color: var(--caution); }

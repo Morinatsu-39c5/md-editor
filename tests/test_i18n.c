@@ -2,8 +2,9 @@
  *   - every entry has all four languages, the same printf conversions, and no
  *     two entries share a translation in one language (live switching maps a
  *     shown string back to its key, so that must be unambiguous);
- *   - every T("…") in src/app.c has an entry, and app.c has no Chinese string
- *     literal outside T(…), so no UI text is left untranslated. */
+ *   - every T("…") in src/app.c (and in the files given on the command line,
+ *     e.g. the Windows front end) has an entry, and those files have no Chinese
+ *     string literal outside T(…), so no UI text is left untranslated. */
 #include "../src/i18n.h"
 
 #include <stdio.h>
@@ -29,10 +30,12 @@ static int has_cjk(const char *s, size_t n) {
     return 0;
 }
 
-static void scan_source(const char *path) {
+static void scan_source(const char *path, int min_keys) {
     FILE *f = fopen(path, "rb");
     if (!f) {
-        expect(0, "read src/app.c");
+        char what[300];
+        snprintf(what, sizeof what, "read %s", path);
+        expect(0, what);
         return;
     }
     fseek(f, 0, SEEK_END);
@@ -84,23 +87,23 @@ static void scan_source(const char *path) {
             keys++;
             if (!i18n_has(lit)) {
                 missing++;
-                printf("  app.c:%d: no translation for T(\"%s\")\n", line, lit);
+                printf("  %s:%d: no translation for T(\"%s\")\n", path, line, lit);
             }
         } else if (has_cjk(lit, o)) {
             bare++;
-            printf("  app.c:%d: Chinese text outside T(): \"%s\"\n", line, lit);
+            printf("  %s:%d: Chinese text outside T(): \"%s\"\n", path, line, lit);
         }
         i = b;
     }
     free(s);
     char what[160];
-    snprintf(what, sizeof what, "all %d T() strings in app.c have translations (%d missing)", keys, missing);
-    expect(keys > 150 && !missing, what);
-    snprintf(what, sizeof what, "no Chinese string literal in app.c outside T() (%d found)", bare);
+    snprintf(what, sizeof what, "all %d T() strings in %s have translations (%d missing)", keys, path, missing);
+    expect(keys >= min_keys && !missing, what);
+    snprintf(what, sizeof what, "no Chinese string literal in %s outside T() (%d found)", path, bare);
     expect(!bare, what);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     char err[512];
     int bad = i18n_check(err, sizeof err);
     char what[700];
@@ -125,7 +128,10 @@ int main(void) {
     expect(i18n_lang_for_code("ja-JP") == LANG_JA, "ja-JP → 日本語");
     expect(i18n_lang_for_code("en-GB") == LANG_EN && i18n_lang_for_code("fr-FR") == LANG_EN, "others → English");
 
-    scan_source("src/app.c");
+    if (argc > 1)
+        for (int i = 1; i < argc; i++) scan_source(argv[i], !strcmp(argv[i], "src/app.c") ? 150 : 1);
+    else
+        scan_source("src/app.c", 150);
     printf("%d/%d passed\n", total - failures, total);
     return failures != 0;
 }

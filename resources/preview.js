@@ -1,6 +1,8 @@
 (function () {
   'use strict';
-  var native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.md;
+  /* macOS / iPadOS: WKWebView's message handler; Windows: WebView2's chrome.webview */
+  var native = (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.md) ||
+               (window.chrome && window.chrome.webview) || null;
   function post(msg) { if (native) native.postMessage(msg); }
   function content() { return document.getElementById('content'); }
 
