@@ -76,6 +76,10 @@ targets:
         NSAppTransportSecurity: # 打开网址… reads any address the user types, http:// too (as the Mac app does)
           NSAllowsArbitraryLoads: true
         UISupportsDocumentBrowser: true
+        UIDocumentBrowserRecentDocumentContentTypes:
+          - net.daringfireball.markdown
+          - local.mdeditor.markdown-variant
+          - public.plain-text
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
@@ -90,6 +94,12 @@ targets:
             LSHandlerRank: Default
             LSItemContentTypes:
               - net.daringfireball.markdown
+              - local.mdeditor.markdown-variant
+          - CFBundleTypeName: Plain Text Document
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.plain-text
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: net.daringfireball.markdown
             UTTypeDescription: Markdown Document
@@ -98,8 +108,16 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension:
                 - md
+              public.mime-type:
+                - text/markdown
+        UTExportedTypeDeclarations:
+          # iPadOS supplies its own Markdown declaration with only the .md extension.
+          - UTTypeIdentifier: local.mdeditor.markdown-variant
+            UTTypeDescription: Markdown Document
+            UTTypeConformsTo:
+              - net.daringfireball.markdown
+            UTTypeTagSpecification:
+              public.filename-extension:
                 - markdown
                 - mdown
                 - mkd
-              public.mime-type:
-                - text/markdown

@@ -18,7 +18,7 @@ struct MDEditorApp: App {
 
     var body: some Scene {
         DocumentGroup(newDocument: MarkdownDocument()) { file in
-            DocumentView(document: file.$document, fileURL: file.fileURL)
+            LocalDocumentView(document: file.$document, fileURL: file.fileURL)
         }
         .commands {
             ViewCommands()
@@ -31,6 +31,73 @@ struct MDEditorApp: App {
     }
 }
 
+private struct LocalDocumentView: View {
+    @Binding var document: MarkdownDocument
+    var fileURL: URL?
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        DocumentView(document: $document, fileURL: fileURL, close: { dismiss() })
+            .background(LocalDocumentChrome().allowsHitTesting(false))
+    }
+}
+
+/// Hide DocumentGroup's hosting navigation bar during the document's own
+/// presentation. Restore it after returning to the browser.
+private struct LocalDocumentChrome: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        private weak var hiddenBarOwner: UINavigationController?
+
+        override func loadView() {
+            view = UIView()
+            view.isUserInteractionEnabled = false
+        }
+
+        override func willMove(toParent parent: UIViewController?) {
+            super.willMove(toParent: parent)
+            if let parent { hideBar(in: parent) }
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            if let parent { hideBar(in: parent) }
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            if let parent, view.window != nil { hideBar(in: parent) }
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            // A sheet or a full-screen sample can cover the document without popping it.
+            if parent?.isMovingFromParent == true || parent?.isBeingDismissed == true || view.window == nil {
+                restoreBar()
+            }
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            if parent == nil { restoreBar() }
+        }
+
+        private func hideBar(in parent: UIViewController) {
+            guard let navigation = (parent as? UINavigationController) ?? parent.navigationController,
+                  !navigation.isNavigationBarHidden else { return }
+            hiddenBarOwner = navigation
+            navigation.setNavigationBarHidden(true, animated: false)
+            navigation.setNeedsStatusBarAppearanceUpdate()
+        }
+
+        private func restoreBar() {
+            hiddenBarOwner?.setNavigationBarHidden(false, animated: false)
+            hiddenBarOwner = nil
+        }
+    }
+}
+
 struct DocumentView: View {
     @Binding var document: MarkdownDocument
     /// Where it is saved (nil for the sample), for Handoff.
@@ -39,82 +106,31 @@ struct DocumentView: View {
     var remoteURL: URL?
     /// 存储为… for one read from the web.
     var saveCopy: (() -> Void)?
-    /// Closes it where it is not a DocumentGroup document (RemoteView).
-    var close: (() -> Void)?
+    /// Dismisses this presentation, returning to the browser or previous document.
+    var close: () -> Void
     /// Shown by SampleView rather than from a file.
     var isSample = false
-    @SceneStorage("viewMode") private var sceneMode: ViewMode = .split
+    @State private var mode: ViewMode = .preview
     @SceneStorage("showOutline") private var sceneOutline = true
-    /// One read from the web is shown by UIKit (RemoteOpener), outside any
-    /// SwiftUI scene, where SceneStorage drops changes: it keeps its own.
-    @State private var ownMode: ViewMode?
+    /// Web documents are presented outside the SwiftUI scene.
     @State private var ownOutline: Bool?
-    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var html = ""
     @State private var sync = SyncController()
     @State private var pencilMenu = PencilMenu()
     @State private var advertiser = HandoffAdvertiser()
-    /// Closes the document (back to the browser), for Handoff.
-    @Environment(\.dismiss) private var dismiss
     @State private var showSettings = false
     @State private var sample: MarkdownDocument?
     private let settings = AppSettings.shared
+    private static let controlClearance: CGFloat = 44
 
     var body: some View {
-        HStack(spacing: 0) {
-            if showOutline {
-                OutlineView(sync: sync)
-                    .frame(width: 240)
-                    .transition(.move(edge: .leading))
-                Rectangle()
-                    .fill(Color(uiColor: .separator))
-                    .frame(width: 1 / UIScreen.main.scale)
-            }
-            panes
-        }
-        .ignoresSafeArea(.container, edges: .bottom)
-        .background(PencilInput(menu: pencilMenu))
+        documentLayout
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
         .overlay { PencilMenuView(menu: pencilMenu, sync: sync, canEdit: mode != .preview) }
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { showOutline.toggle() }
-                } label: {
-                    Label(showOutline ? L("隐藏大纲") : L("显示大纲"), systemImage: "sidebar.left")
-                }
-            }
-            ToolbarItemGroup(placement: .primaryAction) {
-                // Not shown in reading mode: on iPadOS 26+ a tap on a disabled bar
-                // item falls through to the bar, which scrolls the preview to the top.
-                if mode != .preview {
-                    FormatToolbarMenu(sync: sync)
-                }
-                if let saveCopy {
-                    Button(action: saveCopy) {
-                        Label(L("存储为…"), systemImage: "square.and.arrow.down")
-                    }
-                }
-                if !isSample {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Label(L("首选项…"), systemImage: "gearshape")
-                    }
-                }
-                if sizeClass == .compact {
-                    // A narrow window has no room for three segments (they would
-                    // go into the overflow menu with the other buttons): one
-                    // button showing the current view, with the choice in a menu.
-                    Menu {
-                        modePicker.pickerStyle(.inline)
-                    } label: {
-                        Label(L("视图"), systemImage: Self.icon(mode))
-                    }
-                } else {
-                    modePicker.pickerStyle(.segmented)
-                }
-            }
-        }
+        .modifier(PencilInput(menu: pencilMenu, enabled: !showSettings && sample == nil && !sync.tableRequest))
         .tint(settings.tint)
         .sheet(isPresented: $sync.tableRequest) { InsertTableView(sync: sync) }
         .sheet(isPresented: $showSettings) { SettingsView(openSample: openSample) }
@@ -130,7 +146,7 @@ struct DocumentView: View {
             settings.applyTheme() // a new window starts without the override
             render()
             if let url = fileURL ?? remoteURL {
-                Handoff.shared.documentAppeared(url, sync: sync) { closeDocument() }
+                Handoff.shared.documentAppeared(url, sync: sync, close: close)
                 advertiser.start(url, sync: sync)
             }
         }
@@ -141,7 +157,7 @@ struct DocumentView: View {
         .onChange(of: fileURL) { old, new in // renamed or moved
             if let old { Handoff.shared.documentDisappeared(old) }
             if let new {
-                Handoff.shared.documentAppeared(new, sync: sync) { closeDocument() }
+                Handoff.shared.documentAppeared(new, sync: sync, close: close)
                 advertiser.start(new, sync: sync)
             } else {
                 advertiser.stop()
@@ -155,12 +171,111 @@ struct DocumentView: View {
         }
     }
 
-    private var modePicker: some View {
-        Picker(L("视图"), selection: modeBinding) {
-            ForEach(ViewMode.allCases, id: \.self) { m in
-                Label(Self.title(m), systemImage: Self.icon(m)).tag(m)
-            }
+    private var documentLayout: some View {
+        let rightHanded = pencilMenu.interfaceRightHanded
+        return HStack(spacing: 0) {
+            if showOutline && rightHanded { outline(at: .leading) }
+            panes
+            if showOutline && !rightHanded { outline(at: .trailing) }
         }
+        .background {
+            Color(uiColor: mode == .preview ? settings.previewBackground : settings.editorBackground)
+                .ignoresSafeArea(.container, edges: [.top, .bottom])
+        }
+        .ignoresSafeArea(.container, edges: .bottom)
+        .overlay(alignment: .topLeading) {
+            if !rightHanded { floatingControls(at: .leading) }
+        }
+        .overlay(alignment: .topTrailing) {
+            if rightHanded { floatingControls(at: .trailing) }
+        }
+        .animation(.easeInOut(duration: 0.26), value: rightHanded)
+    }
+
+    private var floatingControls: some View {
+        VStack(spacing: 0) {
+            if !isSample {
+                Button { showSettings = true } label: { floatingIcon("gearshape") }
+                    .accessibilityLabel(L("首选项…"))
+            }
+            Menu {
+                Picker(L("视图"), selection: modeBinding) {
+                    ForEach(ViewMode.allCases, id: \.self) { option in
+                        Label(Self.title(option), systemImage: Self.icon(option)).tag(option)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                floatingIcon(Self.icon(mode), selected: true)
+            }
+            .menuOrder(.fixed)
+            .accessibilityLabel(L("视图"))
+            .accessibilityValue(Self.title(mode))
+
+            Menu {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showOutline.toggle() }
+                } label: {
+                    Label(showOutline ? L("隐藏大纲") : L("显示大纲"), systemImage: "sidebar.left")
+                }
+                if mode != .preview {
+                    Menu {
+                        FormatMenuItems(shortcuts: false, active: sync.activeFormats) { $0.perform(sync) }
+                    } label: {
+                        Label(L("格式"), systemImage: "bold.italic.underline")
+                    }
+                }
+                if let saveCopy {
+                    Button(action: saveCopy) {
+                        Label(L("存储为…"), systemImage: "square.and.arrow.down")
+                    }
+                }
+            } label: {
+                floatingIcon("ellipsis")
+            }
+            .accessibilityLabel(L("更多操作"))
+            Button(action: close) {
+                floatingIcon(isSample || remoteURL != nil ? "xmark" : "chevron.left")
+            }
+            .accessibilityLabel(isSample || remoteURL != nil ? L("完成") : L("关闭"))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .background {
+            Capsule()
+                .fill(.regularMaterial)
+                .frame(width: 36)
+                .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
+        }
+    }
+
+    private func floatingControls(at edge: Edge) -> some View {
+        floatingControls
+            .opacity(settings.floatingControlsOpacity)
+            .padding(6)
+            .transition(.move(edge: edge))
+    }
+
+    private func floatingIcon(_ symbol: String, selected: Bool = false) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(selected ? Color.accentColor : .primary)
+            .frame(width: 30, height: 30)
+            .background(selected ? Color.accentColor.opacity(0.16) : .clear, in: Circle())
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+
+    private func outline(at edge: Edge) -> some View {
+        OutlineView(sync: sync)
+            .frame(width: 240)
+            .background(Color(uiColor: .secondarySystemBackground))
+            .overlay(alignment: edge == .leading ? .trailing : .leading) {
+                Rectangle()
+                    .fill(Color(uiColor: .separator))
+                    .frame(width: 1 / UIScreen.main.scale)
+            }
+            .transition(.move(edge: edge))
     }
 
     private static func icon(_ m: ViewMode) -> String {
@@ -174,24 +289,15 @@ struct DocumentView: View {
     @MainActor
     private static func title(_ m: ViewMode) -> String {
         switch m {
-        case .editor: L("编辑器")
+        case .editor: L("仅编辑器")
         case .split: L("分栏")
-        case .preview: L("预览")
+        case .preview: L("仅预览（阅读模式）")
         }
-    }
-
-    private func closeDocument() {
-        if let close { close() } else { dismiss() }
     }
 
     /// What relative links and images in the preview resolve against.
     private var previewBase: String {
         (fileURL ?? remoteURL)?.deletingLastPathComponent().absoluteString ?? ""
-    }
-
-    private var mode: ViewMode {
-        get { ownMode ?? sceneMode }
-        nonmutating set { if remoteURL == nil { sceneMode = newValue } else { ownMode = newValue } }
     }
 
     private var showOutline: Bool {
@@ -229,13 +335,21 @@ struct DocumentView: View {
         sync.setHeadings(r.headings)
     }
 
+    private var editorControlEdge: HorizontalEdge? {
+        guard mode != .preview else { return nil }
+        if !pencilMenu.interfaceRightHanded { return .leading }
+        return mode == .editor ? .trailing : nil
+    }
+
     private var panes: some View {
         GeometryReader { geo in
             let w = geo.size.width, half = (w / 2).rounded()
             // Both views stay alive in every mode (the preview keeps its page and
             // scroll position); the hidden one is moved aside, not destroyed.
             ZStack(alignment: .topLeading) {
-                EditorView(text: $document.text, sync: sync, hidden: mode == .preview, styles: settings.editorStyles,
+                EditorView(text: $document.text, sync: sync, hidden: mode == .preview,
+                           controlEdge: editorControlEdge, controlClearance: Self.controlClearance,
+                           styles: settings.editorStyles,
                            background: settings.editorBackground, revision: settings.revision)
                     .frame(width: mode == .editor ? w : half)
                     .opacity(mode == .preview ? 0 : 1)
@@ -268,16 +382,7 @@ struct SampleView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            DocumentView(document: $document, isSample: true)
-                .navigationTitle(L("Markdown 语法示例"))
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button(L("完成")) { dismiss() }
-                    }
-                }
-        }
+        DocumentView(document: $document, close: { dismiss() }, isSample: true)
     }
 }
 

@@ -109,6 +109,7 @@ struct RemoteView: View {
                         Button(L("完成"), action: close)
                     }
                 }
+                .toolbar(state == .loaded ? .hidden : .automatic, for: .navigationBar)
         }
         .fileExporter(isPresented: $saving, document: document, contentType: .markdown,
                       defaultFilename: (RemoteLinks.name(url) as NSString).deletingPathExtension) { _ in }

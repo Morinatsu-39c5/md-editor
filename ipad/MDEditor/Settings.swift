@@ -83,11 +83,13 @@ final class AppSettings {
     static let defaultSizes: [Double] = [16, 17, 100, 15]
     static let sizeRange: ClosedRange<Double> = 9...48
     static let headingRange: ClosedRange<Double> = 50...200
+    static let floatingControlsOpacityRange = 0.3...1.0
 
     private(set) var fonts: [FontPref] = defaultSizes.map { FontPref(size: $0) }
     private(set) var theme = Theme.system
     private(set) var background = "" // "#rrggbb", "" = default
     private(set) var accent = ""
+    private(set) var floatingControlsOpacity = 1.0
     /// The chosen language (LANG_*), or -1 to follow the system.
     private(set) var languageChoice = -1
     /// The language in use.
@@ -111,6 +113,8 @@ final class AppSettings {
         theme = Theme(rawValue: ud.integer(forKey: "Theme")) ?? .system
         background = ud.string(forKey: "BackgroundColor") ?? ""
         accent = ud.string(forKey: "AccentColor") ?? ""
+        floatingControlsOpacity = ud.object(forKey: "FloatingControlsOpacity") == nil
+            ? 1 : Self.clampFloatingControlsOpacity(ud.double(forKey: "FloatingControlsOpacity"))
         languageChoice = ud.object(forKey: "Language") == nil ? -1 : ud.integer(forKey: "Language")
         pencil = PencilPrefs(ud)
         clamp()
@@ -126,6 +130,15 @@ final class AppSettings {
     func setTheme(_ t: Theme) { change { $0.theme = t } }
     func setBackground(_ hex: String) { change { $0.background = hex } }
     func setAccent(_ hex: String) { change { $0.accent = hex } }
+
+    func setFloatingControlsOpacity(_ opacity: Double) {
+        floatingControlsOpacity = Self.clampFloatingControlsOpacity(opacity)
+        UserDefaults.standard.set(floatingControlsOpacity, forKey: "FloatingControlsOpacity")
+    }
+
+    private static func clampFloatingControlsOpacity(_ opacity: Double) -> Double {
+        min(max(opacity, floatingControlsOpacityRange.lowerBound), floatingControlsOpacityRange.upperBound)
+    }
 
     /// ⌘= / ⌘-: the editor, preview and code sizes together, as on the Mac.
     func zoom(by step: Double) {
@@ -147,11 +160,12 @@ final class AppSettings {
             $0.background = ""
             $0.accent = ""
         }
+        setFloatingControlsOpacity(1)
         setPencil(PencilPrefs())
         setLanguage(-1)
     }
 
-    /// Pencil settings only change how the next squeeze and roll behave: nothing to restyle.
+    /// Handedness also controls the layout, without changing the document styles.
     func setPencil(_ p: PencilPrefs) {
         pencil = p.clamped
         pencil.save(.standard)

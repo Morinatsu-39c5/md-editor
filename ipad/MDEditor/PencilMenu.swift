@@ -5,7 +5,8 @@
 //
 // While it is open, rolling the pencil scrolls the pane under it, hovering or
 // with the tip held on the screen (which then does not edit); the fan shrinks
-// to an icon out of the way, and a tap on the icon brings it back. Roll does
+// to an icon on the hand's side, level with the tip when scrolling began.
+// A tap on the icon brings the fan back. Roll does
 // nothing while the menu is closed. The pencil gives a haptic tick every so
 // far scrolled; iPadOS plays pencil haptics only while the tip is down, so
 // the ticks are felt when rolling with the tip held on the screen. Speed,
@@ -23,14 +24,22 @@ final class PencilMenu {
     private(set) var anchor: CGPoint?
     /// The hand holding the pencil when it opened.
     private(set) var rightHanded = true
+    /// Where the pencil entered scroll mode, in window coordinates.
+    private(set) var rollPoint: CGPoint?
     /// The last hand told from the barrel's lean (Handedness.auto).
-    @ObservationIgnored private var leanRight = true
+    private var leanRight = true
+
+    var interfaceRightHanded: Bool {
+        switch Handedness(rawValue: AppSettings.shared.pencil.hand) ?? .auto {
+        case .auto: state == .hidden ? leanRight : rightHanded
+        case .right: true
+        case .left: false
+        }
+    }
 
     /// Scrolls by a distance (points, down is positive) at a window point,
     /// and returns how far the pane really moved.
     @ObservationIgnored var scroll: ((CGFloat, CGPoint) -> CGFloat)?
-    /// A haptic tick on the pencil, at a window point.
-    @ObservationIgnored var tick: ((CGPoint) -> Void)?
     @ObservationIgnored private var roll = RollTracker()
     @ObservationIgnored private var ticks = TickCounter()
     /// The tip is held on the screen, and whether it has scrolled since it went down.
@@ -53,11 +62,7 @@ final class PencilMenu {
             return
         }
         if let azimuth { leaned(azimuth) }
-        switch Handedness(rawValue: AppSettings.shared.pencil.hand) ?? .auto {
-        case .auto: rightHanded = leanRight
-        case .right: rightHanded = true
-        case .left: rightHanded = false
-        }
+        rightHanded = interfaceRightHanded
         anchor = point
         roll = Self.tracker()
         ticks.reset()
@@ -65,14 +70,17 @@ final class PencilMenu {
     }
 
     /// A roll sample from the pencil, hovering or held on the screen (radians).
-    func rolled(_ angle: Double, at point: CGPoint) {
+    func rolled(_ angle: Double, at point: CGPoint, tick: (() -> Void)? = nil) {
         guard state != .hidden else { return }
         let dy = roll.update(angle)
         guard dy != 0 else { return }
-        if state == .full { state = .mini }
+        if state == .full {
+            rollPoint = point
+            state = .mini
+        }
         if contact { contactScrolled = true }
         let moved = scroll?(CGFloat(dy), point) ?? 0
-        if ticks.add(Double(moved)) > 0, AppSettings.shared.pencil.haptics { tick?(point) }
+        if ticks.add(Double(moved)) > 0, AppSettings.shared.pencil.haptics { tick?() }
     }
 
     /// Out of hover range, or the tip went down or up: the next angle starts afresh.
@@ -109,7 +117,8 @@ final class PencilMenu {
 
     /// The barrel's direction while hovering (radians, 0 = right).
     func leaned(_ azimuth: Double) {
-        leanRight = Handedness.guess(azimuth: azimuth, previous: leanRight)
+        let next = Handedness.guess(azimuth: azimuth, previous: leanRight)
+        if next != leanRight { leanRight = next }
     }
 
     /// The icon was tapped: the palette again, and the roll starts afresh
@@ -130,127 +139,111 @@ final class PencilMenu {
 
 // MARK: - pencil input
 
-/// Puts the squeeze and hover handling on the window's document view (the
-/// panes and the palette are siblings under it, and the pencil may be over either).
-struct PencilInput: UIViewRepresentable {
+/// Attach Pencil input to the current document rather than an ancestor that
+/// may belong to the browser, a presentation host, or another document.
+struct PencilInput: ViewModifier {
     let menu: PencilMenu
+    let enabled: Bool
+    @Environment(\.preferredPencilSqueezeAction) private var preferredAction
+    @State private var frame = CGRect.zero
 
-    func makeUIView(context: Context) -> PencilInputView { PencilInputView(menu: menu) }
-    func updateUIView(_ view: PencilInputView, context: Context) {}
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+            .onPencilSqueeze { phase in
+                guard enabled, AppSettings.shared.pencil.menu, preferredAction != .ignore,
+                      case .ended(let value) = phase else { return }
+                let point = value.hoverPose.map {
+                    CGPoint(x: frame.minX + frame.width * $0.anchor.x, y: frame.minY + frame.height * $0.anchor.y)
+                }
+                menu.squeezed(at: point, azimuth: value.hoverPose?.azimuth.radians)
+            }
+            .gesture(PencilHoverInput(menu: menu, enabled: enabled))
+            .gesture(PencilContactInput(menu: menu, enabled: enabled))
+    }
 }
 
-final class PencilInputView: UIView, UIPencilInteractionDelegate, UIGestureRecognizerDelegate {
-    private let menu: PencilMenu
-    private let pencil = UIPencilInteraction()
-    private let hover = UIHoverGestureRecognizer()
-    private let contact = PencilContactGesture()
-    private weak var host: UIView?
-    private weak var controller: UIViewController?
+private struct PencilHoverInput: UIGestureRecognizerRepresentable {
+    let menu: PencilMenu
+    let enabled: Bool
 
-    init(menu: PencilMenu) {
-        self.menu = menu
-        super.init(frame: .zero)
-        isUserInteractionEnabled = false
-        pencil.delegate = self
-        hover.addTarget(self, action: #selector(hovered(_:)))
-        hover.delegate = self
-        contact.addTarget(self, action: #selector(touched(_:)))
-        contact.delegate = self
-        menu.tick = { [weak self] point in self?.tick(at: point) }
+    func makeUIGestureRecognizer(context: Context) -> UIHoverGestureRecognizer {
+        let recognizer = UIHoverGestureRecognizer()
+        recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        return recognizer
     }
 
-    /// Apple Pencil Pro's own haptic engine (nothing on other pencils or in the simulator).
-    private var feedback: AnyObject?
-
-    @available(iOS 17.5, *)
-    private var generator: UICanvasFeedbackGenerator? {
-        guard let host else { return nil }
-        let g = feedback as? UICanvasFeedbackGenerator ?? UICanvasFeedbackGenerator(view: host)
-        feedback = g
-        return g
+    func updateUIGestureRecognizer(_ recognizer: UIHoverGestureRecognizer, context: Context) {
+        recognizer.isEnabled = enabled
     }
 
-    private func tick(at point: CGPoint) {
-        guard #available(iOS 17.5, *), let host else { return }
-        generator?.alignmentOccurred(at: host.convert(point, from: nil))
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        host?.removeInteraction(pencil)
-        host?.removeGestureRecognizer(hover)
-        host?.removeGestureRecognizer(contact)
-        host = nil
-        feedback = nil // made for the old host
-        guard window != nil else { return }
-        // the view of the controller hosting this document
-        var v: UIView? = superview
-        while let view = v, !(view.next is UIViewController) { v = view.superview }
-        guard let view = v else { return }
-        host = view
-        controller = view.next as? UIViewController
-        view.addInteraction(pencil)
-        view.addGestureRecognizer(hover)
-        view.addGestureRecognizer(contact)
-    }
-
-    /// Not while something covers the document (settings, the sample, a sheet).
-    private var active: Bool {
-        var c = controller
-        while let vc = c {
-            if vc.presentedViewController != nil { return false }
-            c = vc.parent
-        }
-        return window != nil
-    }
-
-    @available(iOS 17.5, *)
-    func pencilInteraction(_ interaction: UIPencilInteraction,
-                           didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
-        // on release, as the system palettes do, and only if squeeze is not turned off
-        guard squeeze.phase == .ended, active, AppSettings.shared.pencil.menu,
-              UIPencilInteraction.preferredSqueezeAction != .ignore else { return }
-        let pose = squeeze.hoverPose
-        let point = pose.flatMap { pose in host.map { $0.convert(pose.location, to: nil) } }
-        menu.squeezed(at: point, azimuth: pose.map { Double($0.azimuthAngle) })
-    }
-
-    @objc private func hovered(_ g: UIHoverGestureRecognizer) {
-        guard #available(iOS 17.5, *) else { return }
-        switch g.state {
+    func handleUIGestureRecognizerAction(_ recognizer: UIHoverGestureRecognizer, context: Context) {
+        switch recognizer.state {
         case .began, .changed:
-            menu.leaned(Double(g.azimuthAngle(in: nil)))
-            menu.rolled(Double(g.rollAngle), at: g.location(in: nil))
+            menu.leaned(Double(recognizer.azimuthAngle(in: nil)))
+            menu.rolled(Double(recognizer.rollAngle), at: recognizer.location(in: nil))
         default:
             menu.hoverEnded()
         }
     }
+}
 
-    @objc private func touched(_ g: PencilContactGesture) {
-        switch g.state {
+private struct PencilContactInput: UIGestureRecognizerRepresentable {
+    let menu: PencilMenu
+    let enabled: Bool
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator(menu: menu) }
+
+    func makeUIGestureRecognizer(context: Context) -> PencilContactGesture {
+        let recognizer = PencilContactGesture()
+        recognizer.delegate = context.coordinator
+        return recognizer
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: PencilContactGesture, context: Context) {
+        recognizer.isEnabled = enabled
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: PencilContactGesture, context: Context) {
+        switch recognizer.state {
         case .began:
             menu.contactBegan()
-            if #available(iOS 17.5, *) { generator?.prepare() }
-            menu.rolled(g.roll, at: g.location(in: nil))
+            context.coordinator.prepareFeedback(in: recognizer.view)
+            fallthrough
         case .changed:
-            menu.rolled(g.roll, at: g.location(in: nil))
+            let point = recognizer.location(in: nil)
+            menu.rolled(recognizer.roll, at: point) { context.coordinator.tick(at: point) }
         case .ended:
             menu.contactEnded()
-        default: // cancelled, e.g. by a system gesture: not a tap
+        default:
             menu.contactCancelled()
         }
     }
 
-    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        g !== contact || (active && menu.takesContact(at: touch.location(in: nil)))
-    }
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        let menu: PencilMenu
+        private var feedback: UICanvasFeedbackGenerator?
+        private weak var feedbackView: UIView?
 
-    /// The hover recogniser runs alongside everything; the tip held down while
-    /// the menu is open is ours alone (the text under it must not take it).
-    func gestureRecognizer(_ g: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { g !== contact }
+        init(menu: PencilMenu) { self.menu = menu }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            menu.takesContact(at: touch.location(in: nil))
+        }
+
+        func prepareFeedback(in view: UIView?) {
+            guard let view else { return }
+            if view !== feedbackView {
+                feedback = UICanvasFeedbackGenerator(view: view)
+                feedbackView = view
+            }
+            feedback?.prepare()
+        }
+
+        func tick(at point: CGPoint) {
+            if let view = feedbackView { feedback?.alignmentOccurred(at: view.convert(point, from: nil)) }
+        }
+    }
 }
 
 /// The pencil tip held on the screen: recognised as soon as it is down (so
@@ -327,8 +320,10 @@ struct PencilMenuView: View {
 
     var body: some View {
         GeometryReader { geo in
+            let frame = geo.frame(in: .global)
+            let miniCenter = miniCenter(in: frame)
             let fan = Fan(tip: tip(geo), area: geo.size, rightHanded: menu.rightHanded)
-            let _ = menu.setHotSpots(hotSpots(fan, origin: geo.frame(in: .global).origin))
+            let _ = menu.setHotSpots(hotSpots(fan, miniCenter: miniCenter, origin: frame.origin))
             ZStack(alignment: .topLeading) {
                 if menu.state == .full {
                     // a tap anywhere else closes it
@@ -344,8 +339,8 @@ struct PencilMenuView: View {
                         .transition(.scale(scale: 0.3, anchor: fan.unitTip).combined(with: .opacity))
                 case .mini:
                     icon
-                        .position(fan.point(fan.middle))
-                        .transition(.scale(scale: 0.4).combined(with: .opacity))
+                        .position(miniCenter)
+                        .transition(miniTransition(safeArea: geo.safeAreaInsets))
                 }
             }
         }
@@ -353,13 +348,29 @@ struct PencilMenuView: View {
     }
 
     /// Where a pencil touch is a tap on the menu rather than a roll (window coordinates).
-    private func hotSpots(_ fan: Fan, origin: CGPoint) -> [(center: CGPoint, radius: CGFloat)] {
+    private func hotSpots(_ fan: Fan, miniCenter: CGPoint, origin: CGPoint) -> [(center: CGPoint, radius: CGFloat)] {
         func global(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + origin.x, y: p.y + origin.y) }
         switch menu.state {
         case .hidden: return []
         case .full: return fan.angles.map { (global(fan.point($0)), Self.band / 2 + 4) }
-        case .mini: return [(global(fan.point(fan.middle)), Self.mini / 2 + 6)]
+        case .mini: return [(global(miniCenter), Self.mini / 2 + 6)]
         }
+    }
+
+    private func miniCenter(in frame: CGRect) -> CGPoint {
+        let inset = Self.mini / 2 + 6
+        let xInset = min(inset, frame.width / 2)
+        let yInset = min(inset, frame.height / 2)
+        let y = (menu.rollPoint?.y ?? frame.midY) - frame.minY
+        return CGPoint(x: menu.rightHanded ? frame.width - xInset : xInset,
+                       y: min(max(y, yInset), frame.height - yInset))
+    }
+
+    private func miniTransition(safeArea: EdgeInsets) -> AnyTransition {
+        let clearance = Self.mini + max(safeArea.leading, safeArea.trailing) + 8
+        let outward = menu.rightHanded ? clearance : -clearance
+        return .asymmetric(insertion: .scale(scale: 0.7).combined(with: .opacity),
+                           removal: .offset(x: outward).combined(with: .opacity).animation(.easeOut(duration: 0.2)))
     }
 
     /// The pencil tip in this view; without a hover position, the middle.
@@ -375,7 +386,6 @@ struct PencilMenuView: View {
         /// The arc's centre: the tip, moved in if the fan would leave the window.
         private(set) var tip: CGPoint
         let angles: [Double]
-        let middle: Double
         let unitTip: UnitPoint
 
         init(tip: CGPoint, area: CGSize, rightHanded: Bool) {
@@ -392,7 +402,6 @@ struct PencilMenuView: View {
                 if down { a = -a }
                 return a
             }
-            middle = (angles[0] + angles[n - 1]) / 2
             // keep the whole band on screen
             let pad = PencilMenuView.band / 2 + 8
             let pts = angles.map { a -> CGPoint in

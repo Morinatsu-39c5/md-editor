@@ -105,7 +105,7 @@ enum FormatAction: Hashable {
 }
 
 /// The menu items for every formatting command — used by the menu bar (with
-/// shortcuts) and by the toolbar's format menu.
+/// shortcuts) and by the document's format menu.
 struct FormatMenuItems: View {
     var shortcuts: Bool
     /// The formats at the selection: their items show a checkmark.
@@ -129,22 +129,6 @@ struct FormatMenuItems: View {
         } else {
             Button(a.title) { perform(a) }
                 .keyboardShortcut(shortcuts ? a.shortcut : nil)
-        }
-    }
-}
-
-/// The toolbar's format menu. Its own view, so selection changes (checkmarks)
-/// redraw only the menu.
-struct FormatToolbarMenu: View {
-    let sync: SyncController
-
-    var body: some View {
-        Menu {
-            FormatMenuItems(shortcuts: false, active: sync.activeFormats) { $0.perform(sync) }
-        } label: {
-            // not "textformat": its glyph is localized by the system language (格式),
-            // which can differ from the app's
-            Label(L("格式"), systemImage: "bold.italic.underline")
         }
     }
 }

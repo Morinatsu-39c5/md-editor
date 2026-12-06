@@ -7,6 +7,15 @@
 - Windows 界面使用 Win32 和 RichEdit，预览使用 WebView2。安装 WebView2 运行时后即可离线预览本地文档。
 - iPadOS 界面使用 SwiftUI 和 UIKit，预览使用 WKWebView。
 
+## 打包
+
+在 macOS 上运行 `./tools/package.sh` 打包两版，也可传入 `ipad` 或 `mac` 只打包其中一版。产物保存在 `build/packages/`。
+
+| 产物 | 内容 |
+| --- | --- |
+| `MDEditor-iPad-unsigned.ipa` | iPad 真机 Release 构建，使用标准的 `Payload/MDEditor.app` 目录，跳过签名和描述文件。需要 Xcode 和 XcodeGen。 |
+| `MDEditor-macOS-<架构>.dmg` | 压缩磁盘映像，含 `make` 构建的 App 和 `Applications` 快捷方式。App 保留原构建的签名。 |
+
 ## macOS 版
 
 ### 构建与运行
@@ -174,6 +183,7 @@ shared/src/        Markdown 解析、LaTeX → MathML、语法高亮、翻译、
 shared/resources/  预览 CSS / JS、示例文档和图标设计稿
 shared/tests/      解析器和翻译测试
 shared/tools/      Markdown 转 HTML 的命令行工具源码
+tools/package.sh   打包 iPad IPA 和 macOS DMG
 ```
 
 三端在同一仓库并行维护。平台界面改动放在 `mac/`、`ipad/` 或 `win/`，共用行为和资源放在 `shared/`。修改共用部分时可运行 `make test`、`make ipad-test` 和 `win\build.bat test`，再在各自平台构建运行。

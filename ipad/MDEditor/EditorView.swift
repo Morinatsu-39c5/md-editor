@@ -7,10 +7,18 @@ struct EditorView: UIViewRepresentable {
     let sync: SyncController
     /// Reading mode: the editor stays alive but must not take the keyboard focus.
     let hidden: Bool
+    /// An edge needs extra space when the floating controls overlap the editor.
+    let controlEdge: HorizontalEdge?
+    let controlClearance: CGFloat
     /// From AppSettings: the editor restyles when `revision` changes.
     let styles: EditorStyles
     let background: UIColor
     let revision: Int
+
+    private var textInsets: UIEdgeInsets {
+        UIEdgeInsets(top: 16, left: controlEdge == .leading ? controlClearance : 12,
+                     bottom: 16, right: controlEdge == .trailing ? controlClearance : 12)
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -21,7 +29,7 @@ struct EditorView: UIViewRepresentable {
         tv.onWillResize = { [weak sync] in sync?.editorWillResize() }
         tv.delegate = context.coordinator
         tv.backgroundColor = background
-        tv.textContainerInset = UIEdgeInsets(top: 16, left: 12, bottom: 16, right: 12)
+        tv.textContainerInset = textInsets
         tv.layoutManager.allowsNonContiguousLayout = true
         tv.alwaysBounceVertical = true
         tv.keyboardDismissMode = .interactive
@@ -50,6 +58,10 @@ struct EditorView: UIViewRepresentable {
         c.parent = self
         (tv as? MarkdownTextView)?.behindPreview = hidden
         tv.scrollsToTop = !hidden // only the shown panes answer a tap on the status bar
+        if tv.textContainerInset != textInsets {
+            sync.editorWillResize()
+            tv.textContainerInset = textInsets
+        }
         if c.revision != revision {
             c.revision = revision
             sync.keepingEditorPosition {

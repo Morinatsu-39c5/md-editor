@@ -36,10 +36,27 @@ struct SettingsView: View {
                     }
                     colorRow(L("背景颜色"), hex: settings.background, standard: .systemBackground) { settings.setBackground($0) }
                     colorRow(L("强调色"), hex: settings.accent, standard: .systemBlue) { settings.setAccent($0) }
+                    VStack(alignment: .leading, spacing: 4) {
+                        LabeledContent(L("悬浮按钮不透明度"),
+                                       value: settings.floatingControlsOpacity.formatted(.percent.precision(.fractionLength(0))))
+                        Slider(value: Binding(get: { settings.floatingControlsOpacity }, set: { settings.setFloatingControlsOpacity($0) }),
+                               in: AppSettings.floatingControlsOpacityRange, step: 0.05)
+                            .accessibilityLabel(L("悬浮按钮不透明度"))
+                    }
+                    Picker(L("惯用手"), selection: Binding(get: { settings.pencil.hand }, set: { hand in
+                        var pencil = settings.pencil
+                        pencil.hand = hand
+                        settings.setPencil(pencil)
+                    })) {
+                        Text(L("自动")).tag(Handedness.auto.rawValue)
+                        Text(L("右手")).tag(Handedness.right.rawValue)
+                        Text(L("左手")).tag(Handedness.left.rawValue)
+                    }
                 } header: {
                     Text(L("外观"))
                 } footer: {
                     Text(L("强调色用于链接、编辑器中的标题和侧边栏的当前项。"))
+                    Text(L("悬浮按钮在惯用手一侧，大纲在对侧。"))
                 }
 
                 pencilSection
@@ -103,12 +120,6 @@ struct SettingsView: View {
                 Text(L("弱")).tag(1)
                 Text(L("中")).tag(2)
                 Text(L("强")).tag(3)
-            }
-            .disabled(!p.menu)
-            Picker(L("惯用手"), selection: Binding(get: { p.hand }, set: { v in set { $0.hand = v } })) {
-                Text(L("自动")).tag(Handedness.auto.rawValue)
-                Text(L("右手")).tag(Handedness.right.rawValue)
-                Text(L("左手")).tag(Handedness.left.rawValue)
             }
             .disabled(!p.menu)
             Toggle(L("反转滚动方向"), isOn: Binding(get: { p.reversed }, set: { v in set { $0.reversed = v } }))

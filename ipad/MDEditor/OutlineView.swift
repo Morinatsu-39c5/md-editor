@@ -36,7 +36,6 @@ struct OutlineView: View {
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(Color(uiColor: .secondarySystemBackground))
     }
 
     private func row(_ i: Int, _ h: Markdown.Heading) -> some View {
