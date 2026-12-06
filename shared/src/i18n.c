@@ -245,6 +245,55 @@ static const Tr TABLE[] = {
     {{"更改后立即生效。文件对话框等由系统提供的文字会在下次打开 App 时切换。", "變更後立即生效。檔案對話框等由系統提供的文字會在下次打開 App 時切換。",
       "変更はすぐに反映されます。ファイルダイアログなどシステムが表示する文字は、次回 App を開いたときに切り替わります。",
       "Changes apply right away. Text provided by macOS, such as file dialogs, switches the next time you open the app."}},
+    /* iPad */
+    {{"没有标题", "沒有標題", "見出しがありません", "No Headings"}},
+    {{"显示大纲", "顯示大綱", "アウトラインを表示", "Show Outline"}},
+    {{"隐藏大纲", "隱藏大綱", "アウトラインを非表示", "Hide Outline"}},
+    {{"完成", "完成", "完了", "Done"}},
+    {{"默认", "預設", "デフォルト", "Default"}},
+    {{"系统提供的文字（如文稿浏览器）跟随 iPad“设置”中本 App 的语言。", "系統提供的文字（如文件瀏覽器）跟隨 iPad「設定」中本 App 的語言。",
+      "システムが表示するテキスト（書類ブラウザなど）は、iPad の“設定”でこの App に指定した言語に従います。",
+      "Text provided by iPadOS, such as the document browser, follows this app’s language in iPad Settings."}},
+    /* Handoff from the Mac */
+    {{"连续互通", "接續互通", "Handoff", "Handoff"}},
+    {{"iCloud 云盘", "iCloud 雲碟", "iCloud Drive", "iCloud Drive"}},
+    {{"添加文件夹…", "加入檔案夾⋯", "フォルダを追加…", "Add Folder…"}},
+    {{"选择文件夹…", "選擇檔案夾⋯", "フォルダを選択…", "Choose Folder…"}},
+    {{"接力打开文件", "接力打開檔案", "Handoff でファイルを開く", "Open File from Handoff"}},
+    {{"要打开 Mac 上的“%@”，需要允许访问它所在的 iCloud 云盘文件夹。请在接下来的窗口中选择“iCloud 云盘”本身（之后所有文件都能直接接力），或包含这个文件的文件夹。",
+      "要打開 Mac 上的「%@」，需要允許取用它所在的 iCloud 雲碟檔案夾。請在接下來的視窗中選擇「iCloud 雲碟」本身（之後所有檔案都能直接接力），或包含這個檔案的檔案夾。",
+      "Mac の“%@”を開くには、そのファイルがある iCloud Drive のフォルダへのアクセスを許可してください。次の画面で“iCloud Drive”自体（以後すべてのファイルを直接 Handoff できます）か、このファイルを含むフォルダを選択してください。",
+      "To open “%@” from your Mac, allow access to its folder in iCloud Drive. In the next window, choose iCloud Drive itself (every file can then be handed off directly) or a folder that contains this file."}},
+    {{"所选文件夹不在 iCloud 云盘中。", "所選檔案夾不在 iCloud 雲碟中。", "選択したフォルダは iCloud Drive にありません。", "The folder you chose is not in iCloud Drive."}},
+    {{"所选文件夹中没有“%@”。", "所選檔案夾中沒有「%@」。", "選択したフォルダに“%@”はありません。", "“%@” is not in the folder you chose."}},
+    {{"无法打开“%@”：文件不存在，或无法从 iCloud 下载。", "無法打開「%@」：檔案不存在，或無法從 iCloud 下載。",
+      "“%@”を開けません。ファイルが存在しないか、iCloud からダウンロードできません。", "Can’t open “%@”: the file doesn’t exist or can’t be downloaded from iCloud."}},
+    {{"在 Mac 版中打开 iCloud 云盘里的文件时，iPad 的程序坞会出现接力图标，点它即可在这里打开同一文件并停在同一位置。iPad 只能打开你授权过的文件夹中的文件；授权“iCloud 云盘”本身即可覆盖其中所有文件，向左轻扫可移除。两台设备需登录同一 Apple ID，并在设置中开启“接力”。",
+      "在 Mac 版中打開 iCloud 雲碟裡的檔案時，iPad 的 Dock 會出現接力圖像，點它即可在這裡打開同一檔案並停在同一位置。iPad 只能打開你授權過的檔案夾中的檔案；授權「iCloud 雲碟」本身即可涵蓋其中所有檔案，向左滑動可移除。兩台裝置需登入同一 Apple ID，並在設定中開啟「接力」。",
+      "Mac 版で iCloud Drive のファイルを開くと、iPad の Dock に Handoff アイコンが表示されます。タップすると同じファイルを同じ位置で開きます。iPad では許可したフォルダ内のファイルだけを開けます。“iCloud Drive”自体を許可すれば中のすべてのファイルが対象になります（左にスワイプで削除）。両方のデバイスで同じ Apple ID にサインインし、設定で Handoff をオンにしてください。",
+      "When the Mac app shows a file in iCloud Drive, a Handoff icon appears in the iPad’s Dock; tap it to open the same file here at the same place. The iPad can only open files in folders you have allowed; allowing iCloud Drive itself covers every file in it (swipe left to remove). Both devices must be signed in to the same Apple ID with Handoff turned on in Settings."}},
+    {{"要打开链接的“%@”，需要允许访问它所在的 iCloud 云盘文件夹。请在接下来的窗口中选择“iCloud 云盘”本身，或包含这个文件的文件夹。",
+      "要打開連結的「%@」，需要允許取用它所在的 iCloud 雲碟檔案夾。請在接下來的視窗中選擇「iCloud 雲碟」本身，或包含這個檔案的檔案夾。",
+      "リンク先の“%@”を開くには、そのファイルがある iCloud Drive のフォルダへのアクセスを許可してください。次の画面で“iCloud Drive”自体か、このファイルを含むフォルダを選択してください。",
+      "To open the linked “%@”, allow access to its folder in iCloud Drive. In the next window, choose iCloud Drive itself or a folder that contains this file."}},
+    /* Apple Pencil (Preferences) */
+    {{"捏合笔身打开格式菜单", "捏合筆身打開格式選單", "スクイーズでフォーマットメニューを開く", "Squeeze to Open Format Menu"}},
+    {{"转动滚动速度", "轉動捲動速度", "回転スクロールの速さ", "Roll Scroll Speed"}},
+    {{"消抖", "防抖", "ブレ補正", "Smoothing"}},
+    {{"关", "關", "オフ", "Off"}},
+    {{"弱", "弱", "弱", "Low"}},
+    {{"中", "中", "中", "Medium"}},
+    {{"强", "強", "強", "High"}},
+    {{"反转滚动方向", "反轉捲動方向", "スクロール方向を反転", "Reverse Scroll Direction"}},
+    {{"惯用手", "慣用手", "利き手", "Handedness"}},
+    {{"转动时震动反馈", "轉動時震動回饋", "回転時の触覚フィードバック", "Haptic Feedback While Rolling"}},
+    {{"自动", "自動", "自動", "Automatic"}},
+    {{"右手", "右手", "右手", "Right"}},
+    {{"左手", "左手", "左手", "Left"}},
+    {{"需要 Apple Pencil Pro。菜单出现在笔尖上方、握笔手的另一侧（右手在左上方，左手在右上方）；“自动”按笔身倾斜的方向判断。菜单打开时转动笔身可滚动笔下的内容，每滚动一段距离笔身震动一下；消抖越强，越不受手的轻微晃动影响，但跟手会稍慢。",
+      "需要 Apple Pencil Pro。選單出現在筆尖上方、握筆手的另一側（右手在左上方，左手在右上方）；「自動」依筆身傾斜的方向判斷。選單打開時轉動筆身可捲動筆下的內容，每捲動一段距離筆身震動一下；防抖越強，越不受手的輕微晃動影響，但跟手會稍慢。",
+      "Apple Pencil Pro が必要です。メニューはペン先の上、ペンを持つ手と反対側（右手なら左上、左手なら右上）に表示されます。“自動”ではペンの傾きの向きで判断します。メニューを開いている間、ペンを回転させるとペンの下の内容がスクロールし、一定の距離ごとにペンが振動します。ブレ補正を強くするほど手のわずかな揺れに反応しにくくなりますが、追従は少し遅くなります。",
+      "Requires Apple Pencil Pro. The menu opens above the tip, on the side away from your hand (upper left for the right hand, upper right for the left); Automatic tells the hand from the way the pencil leans. While the menu is open, rolling the pencil scrolls what is under it, with a haptic tick every so often. Stronger smoothing ignores more hand wobble but follows a little more slowly."}},
     /* Windows */
     {{"需要 %s 才能显示预览。", "需要 %s 才能顯示預覽。", "プレビューを表示するには %s が必要です。", "%s is needed to show the preview."}},
     {{"编辑器仍可使用。可以从微软网站免费下载 WebView2 运行时。", "編輯器仍可使用。可以從微軟網站免費下載 WebView2 執行階段。",
@@ -342,7 +391,7 @@ const char *i18n_native_name(int lang) {
     return lang >= 0 && lang < LANG_COUNT ? names[lang] : "English";
 }
 
-/* printf conversions of a format, e.g. "%ld%s" for "第 %ld 行 %s" */
+/* printf and Foundation conversions, e.g. "%ld%s" or "%@" */
 static void conversions(const char *s, char *out, size_t n) {
     size_t o = 0;
     for (; *s && o + 1 < n; s++) {
@@ -350,7 +399,7 @@ static void conversions(const char *s, char *out, size_t n) {
         s++;
         if (*s == '%') continue;
         out[o++] = '%';
-        while (*s && !strchr("diouxXeEfgGcsp", *s) && o + 1 < n) out[o++] = *s++;
+        while (*s && !strchr("diouxXeEfgGcsp@", *s) && o + 1 < n) out[o++] = *s++;
         if (*s && o + 1 < n) out[o++] = *s;
         if (!*s) break;
     }

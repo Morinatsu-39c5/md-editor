@@ -1,0 +1,105 @@
+# MD Editor for iPad — XcodeGen spec.  `make ipad-project` turns this into
+# ipad/MDEditor.xcodeproj.  The Markdown core (../shared/src) and the preview CSS/JS
+# (../shared/resources) are shared with the Mac app, not copied.
+name: MDEditor
+options:
+  bundleIdPrefix: local.mdeditor
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: zh-Hans
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  MDEditor:
+    type: application
+    platform: iOS
+    sources:
+      - path: MDEditor
+      - path: ../shared/src/buf.c
+        group: Core
+      - path: ../shared/src/markdown.c
+        group: Core
+      - path: ../shared/src/texmath.c
+        group: Core
+      - path: ../shared/src/highlight.c
+        group: Core
+      - path: ../shared/src/i18n.c
+        group: Core
+      - path: ../shared/resources/preview.css
+        group: Resources
+        buildPhase: resources
+      - path: ../shared/resources/preview.js
+        group: Resources
+        buildPhase: resources
+      # 帮助 → Markdown 语法示例, in each UI language
+      - path: ../shared/resources/sample.md
+        group: Resources
+        buildPhase: resources
+      - path: ../shared/resources/sample.zh-Hant.md
+        group: Resources
+        buildPhase: resources
+      - path: ../shared/resources/sample.ja.md
+        group: Resources
+        buildPhase: resources
+      - path: ../shared/resources/sample.en.md
+        group: Resources
+        buildPhase: resources
+      # localized document type names, shared with the Mac app; they also make
+      # iPad Settings offer this app's language choice
+      - path: ../shared/resources/locales
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.mdeditor.ipad
+        PRODUCT_NAME: MDEditor
+        TARGETED_DEVICE_FAMILY: "2"
+        SWIFT_OBJC_BRIDGING_HEADER: MDEditor/Bridging.h
+        HEADER_SEARCH_PATHS: $(SRCROOT)/../shared/src
+        GCC_C_LANGUAGE_STANDARD: gnu11
+        CLANG_WARN_COMMA: NO # texmath.c tables use the comma operator on purpose
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: MD Editor
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: RP988NK65J # the Mac app's team: Handoff needs both signed by the same one
+    info:
+      path: MDEditor/Info.plist
+      properties:
+        CFBundleDisplayName: MD Editor
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations: [zh-Hans, zh-Hant, ja, en]
+        LSSupportsOpeningDocumentsInPlace: true
+        NSUserActivityTypes: [local.mdeditor.document] # Handoff from the Mac app
+        NSAppTransportSecurity: # 打开网址… reads any address the user types, http:// too (as the Mac app does)
+          NSAllowsArbitraryLoads: true
+        UISupportsDocumentBrowser: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Markdown Document
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Default
+            LSItemContentTypes:
+              - net.daringfireball.markdown
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: net.daringfireball.markdown
+            UTTypeDescription: Markdown Document
+            UTTypeConformsTo:
+              - public.plain-text
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - md
+                - markdown
+                - mdown
+                - mkd
+              public.mime-type:
+                - text/markdown

@@ -1,4 +1,4 @@
-# MD Editor — Markdown reader/editor for macOS, written in C.
+# MD Editor — Markdown reader/editor for macOS, iPadOS and Windows.
 #
 #   make          build build/MDEditor.app
 #   make run      build and launch
@@ -7,6 +7,8 @@
 #   make icon     regenerate mac/resources/AppIcon.icns from the SVG design (needs rsvg-convert)
 #   make install  copy the app to /Applications
 #   make profile  renew the provisioning profile Handoff needs (free teams: every 7 days) and re-sign
+#   make ipad     build the iPad simulator app (requires XcodeGen)
+#   make ipad-test run the iPad editing tests on the Mac
 
 APP      := build/MDEditor.app
 BIN      := $(APP)/Contents/MacOS/MDEditor
@@ -23,7 +25,7 @@ HEADERS  := $(wildcard $(SHARED)/*.h)
 RES_DIR  := shared/resources
 RES      := $(RES_DIR)/preview.css $(RES_DIR)/preview.js $(wildcard $(RES_DIR)/sample*.md)
 MAC_RES  := mac/resources
-LOCALES  := $(wildcard $(MAC_RES)/locales/*.lproj/*.strings)
+LOCALES  := $(wildcard $(RES_DIR)/locales/*.lproj/*.strings)
 WIN_UI   := win/main.c win/editor.c win/files.c win/find.c
 
 # Handoff only works between apps signed by the same team (the iPad app uses RP988NK65J)
@@ -42,7 +44,7 @@ $(BIN): $(APP_SRC) $(HEADERS) $(RES) $(LOCALES) $(MAC_RES)/Info.plist $(ENTITLEM
 	$(CC) $(CFLAGS) -o "$@" $(APP_SRC) $(LDFLAGS)
 	cp $(MAC_RES)/Info.plist "$(APP)/Contents/Info.plist"
 	cp $(RES) "$(APP)/Contents/Resources/"
-	cp -R $(MAC_RES)/locales/. "$(APP)/Contents/Resources/"
+	cp -R $(RES_DIR)/locales/. "$(APP)/Contents/Resources/"
 	@if [ -f $(MAC_RES)/AppIcon.icns ]; then cp $(MAC_RES)/AppIcon.icns "$(APP)/Contents/Resources/"; fi
 	@# Handoff needs the team entitlement, which needs the certificate and an embedded
 	@# provisioning profile; never sign with the entitlements without the profile (the app would not launch)
@@ -128,3 +130,50 @@ install: all
 
 clean:
 	rm -rf build
+
+IOS_PROJECT := ipad/MDEditor.xcodeproj
+IOS_SIM     ?= iPad Pro 11-inch (M5)
+IOS_APP     := build/ios/Build/Products/Debug-iphonesimulator/MDEditor.app
+IOS_SRC     := $(wildcard ipad/MDEditor/*.swift ipad/MDEditor/*.h) $(shell find ipad/MDEditor/Assets.xcassets -type f)
+IPAD_TEST_C := $(CORE) $(SHARED)/highlight.c $(SHARED)/i18n.c
+IPAD_TEST_O := $(patsubst $(SHARED)/%.c,build/ipad-test/%.o,$(IPAD_TEST_C))
+IPAD_TEST_SWIFT := $(addprefix ipad/MDEditor/,MarkdownEdits.swift Core.swift PencilRoll.swift HandoffPaths.swift RemoteLinks.swift) ipad/Tests/main.swift
+
+.PHONY: ipad ipad-project ipad-run ipad-test ipad-icon renew renew-status
+
+ipad-project: $(IOS_PROJECT)/project.pbxproj
+
+$(IOS_PROJECT)/project.pbxproj: ipad/project.yml $(IOS_SRC) $(RES) $(LOCALES)
+	cd ipad && xcodegen generate --quiet
+
+ipad: ipad-project
+	xcodebuild -quiet -project "$(IOS_PROJECT)" -scheme MDEditor -configuration Debug \
+	  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios ARCHS=$(ARCH) CODE_SIGNING_ALLOWED=NO build
+	@echo "Built $(IOS_APP)"
+
+ipad-run: ipad
+	xcrun simctl boot "$(IOS_SIM)" 2>/dev/null || true
+	open -a Simulator
+	xcrun simctl bootstatus "$(IOS_SIM)" -b
+	xcrun simctl install "$(IOS_SIM)" "$(IOS_APP)"
+	xcrun simctl launch "$(IOS_SIM)" local.mdeditor.ipad
+
+build/ipad-test/%.o: $(SHARED)/%.c $(HEADERS)
+	@mkdir -p build/ipad-test
+	$(CC) -std=gnu11 -O2 -I$(SHARED) -c $< -o $@
+
+build/ipad-test/edit-tests: $(IPAD_TEST_SWIFT) ipad/MDEditor/Bridging.h $(IPAD_TEST_O) $(HEADERS)
+	xcrun swiftc -O -module-cache-path build/ipad-test/module-cache \
+	  -import-objc-header ipad/MDEditor/Bridging.h -Xcc -I$(SHARED) -o $@ $(IPAD_TEST_SWIFT) $(IPAD_TEST_O)
+
+ipad-test: build/ipad-test/edit-tests
+	./build/ipad-test/edit-tests $(IPAD_TEST_ARGS)
+
+ipad-icon:
+	./ipad/tools/make_icon.sh
+
+renew:
+	./ipad/tools/renew.sh
+
+renew-status:
+	./ipad/tools/renew.sh status

@@ -1,10 +1,11 @@
 # MD Editor
 
-用 **C 语言**编写的原生 Markdown 阅读 / 编辑器，支持 macOS 和 Windows。
+原生 Markdown 阅读 / 编辑器，支持 macOS、iPadOS 和 Windows。三端共用 C 语言编写的 Markdown 核心。
 
-- 两个平台共用纯 C 的 Markdown 解析器、LaTeX 转换器、语法高亮、翻译和预览资源。
+- 三个平台共用纯 C 的 Markdown 解析器、LaTeX 转换器、语法高亮、翻译和预览资源。
 - macOS 界面通过 Objective-C 运行时（`objc_msgSend`）调用 Cocoa，预览使用 WKWebView。
-- Windows 界面使用 Win32 和 RichEdit，预览使用 WebView2。安装运行时后，两版都可以离线预览本地文档。
+- Windows 界面使用 Win32 和 RichEdit，预览使用 WebView2。安装 WebView2 运行时后即可离线预览本地文档。
+- iPadOS 界面使用 SwiftUI 和 UIKit，预览使用 WKWebView。
 
 ## macOS 版
 
@@ -146,7 +147,9 @@ Windows 的图标已随源码提供。若要更新图标，先在 macOS 上运�
 
 ## iPad 版
 
-iPad 版已移到单独的仓库 `../マークダウン-iPad`。它复制了桌面版的解析器及预览资源，两边各自维护。
+iPad 版使用 SwiftUI、UIKit 和 WKWebView，与桌面版共用 Markdown 核心和预览资源。支持 iPadOS 18 及以上。安装 Xcode 和 XcodeGen 后，运行 `make ipad-project` 生成 `ipad/MDEditor.xcodeproj`，可在 Xcode 中选择配对的设备构建运行。`make ipad-run` 在模拟器中运行，`make ipad-test` 在 Mac 上运行 iPad 编辑命令测试。
+
+在“显示”菜单中使用放大、缩小和实际大小，或按 ⌘= / ⌘- / ⌘0，可同时调整编辑器、预览和代码块的字号。更多功能和构建命令见 [iPad 版说明](ipad/README.md)。
 
 **连续互通（Handoff），双向**：在 Mac 上打开 iCloud 云盘里的 Markdown 文件时，iPad 的 Dock / App 切换器里会出现接力图标，点一下即可在 iPad 版打开同一个文件，并滚到 Mac 窗口当前显示的位置；反过来，iPad 版里正在看的 iCloud 云盘文件，也会出现在 Mac 的程序坞里，点一下就在 Mac 上打开并停在同一行（文件还没下载到这台 Mac 时会先从 iCloud 下载）。通过“打开网址…”打开、还没存成本地文件的文稿也能双向接力：传递的是下载地址和阅读位置，另一台设备会重新下载并停在同一行（已经开着同一网址且没改过的窗口会直接复用）。存成本地文件后按文件处理：存在 iCloud 云盘里就继续接力，存在别处就不再接力。两台设备需登录同一 Apple 账户并打开“接力”。
 
@@ -163,8 +166,9 @@ iPad 版已移到单独的仓库 `../マークダウン-iPad`。它复制了桌�
 ## 代码结构
 
 ```
-Makefile           macOS 构建、测试和签名入口
+Makefile           macOS 和 iPadOS 的构建、测试和签名入口
 mac/               Cocoa 界面、应用包资源、签名工具、界面自测
+ipad/              iPadOS 界面、XcodeGen 工程定义和编辑命令测试
 win/               Win32 + RichEdit + WebView2 界面、构建脚本、图标和清单
 shared/src/        Markdown 解析、LaTeX → MathML、语法高亮、翻译、缩放档位和字符串缓冲区
 shared/resources/  预览 CSS / JS、示例文档和图标设计稿
@@ -172,8 +176,8 @@ shared/tests/      解析器和翻译测试
 shared/tools/      Markdown 转 HTML 的命令行工具源码
 ```
 
-macOS 和 Windows 在同一仓库的 `main` 分支并行维护。平台界面改动放在 `mac/` 或 `win/`，共用行为和资源放在 `shared/`。修改共用部分时可分别运行 `make test` 和 `win\build.bat test`，再在各自平台构建运行。
+三端在同一仓库并行维护。平台界面改动放在 `mac/`、`ipad/` 或 `win/`，共用行为和资源放在 `shared/`。修改共用部分时可运行 `make test`、`make ipad-test` 和 `win\build.bat test`，再在各自平台构建运行。
 
 ## 图标
 
-图标以“マークダウン”为主体，参照 Apple 的 macOS 图标模板设计：1024×1024 画布，主体为 824×824 的连续曲率圆角矩形（圆角半径 185.4，平滑度 60%），带 10 px 偏移、30% 透明度的投影和顶部高光。文字已转换为路径，不依赖本机字体。按照苹果对小尺寸图标的建议，16–64 px 使用简化图案“マ↓”，128 px 及以上显示完整文字。iPad 版的图标也由这份设计稿（`shared/resources/icon/AppIcon.svg`）生成，生成脚本在 iPad 版仓库里。
+图标以“マークダウン”为主体，参照 Apple 的 macOS 图标模板设计：1024×1024 画布，主体为 824×824 的连续曲率圆角矩形（圆角半径 185.4，平滑度 60%），带 10 px 偏移、30% 透明度的投影和顶部高光。文字已转换为路径，不依赖本机字体。按照苹果对小尺寸图标的建议，16–64 px 使用简化图案“マ↓”，128 px 及以上显示完整文字。iPad 版的图标也由这份设计稿（`shared/resources/icon/AppIcon.svg`）生成，运行 `make ipad-icon` 可重新生成 iPad 图标。
