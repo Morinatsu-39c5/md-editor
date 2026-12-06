@@ -22,6 +22,8 @@ set OUT=build\win
 set APP=%OUT%\MDEditor
 set WV2VER=1.0.3912.50
 set WV2=%OUT%\webview2\%WV2VER%
+set SHARED=shared\src
+set CORE=%SHARED%\buf.c %SHARED%\markdown.c %SHARED%\texmath.c
 set CFLAGS=/nologo /O2 /utf-8 /W3 /MT /EHsc /Iwin\compat /FIcompat.h /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_DEPRECATE /DUNICODE /D_UNICODE
 if not exist %OUT%\obj mkdir %OUT%\obj
 
@@ -35,30 +37,32 @@ if not exist "%WV2%\build\native\include\WebView2.h" (
 )
 
 if not exist %APP%\resources mkdir %APP%\resources
-rc /nologo /i resources /i win /fo %OUT%\obj\app.res win\app.rc || exit /b 1
+rc /nologo /i win\resources /i win /fo %OUT%\obj\app.res win\app.rc || exit /b 1
 cl %CFLAGS% /std:c++17 /c /Fo%OUT%\obj\regex.obj win\regex.cpp || exit /b 1
 cl %CFLAGS% /std:c17 /I"%WV2%\build\native\include" /Fo%OUT%\obj\ /Fe%APP%\MDEditor.exe ^
-    src\buf.c src\markdown.c src\texmath.c src\highlight.c src\i18n.c ^
+    %CORE% %SHARED%\highlight.c %SHARED%\i18n.c %SHARED%\page_zoom.c ^
     win\main.c win\editor.c win\files.c win\find.c win\webview.c %OUT%\obj\regex.obj %OUT%\obj\app.res ^
     /link /SUBSYSTEM:WINDOWS "%WV2%\build\native\x64\WebView2LoaderStatic.lib" ^
     user32.lib gdi32.lib comctl32.lib comdlg32.lib shell32.lib shlwapi.lib ole32.lib oleaut32.lib uuid.lib ^
     dwmapi.lib uxtheme.lib winhttp.lib gdiplus.lib advapi32.lib version.lib || exit /b 1
-for %%f in (preview.css preview.js sample.md sample.zh-Hant.md sample.ja.md sample.en.md) do copy /y resources\%%f %APP%\resources\ >nul
+for %%f in (preview.css preview.js sample.md sample.zh-Hant.md sample.ja.md sample.en.md) do (
+    copy /y shared\resources\%%f %APP%\resources\ >nul || exit /b 1
+)
 echo Built %APP%\MDEditor.exe
 
 if "%1"=="run" start "" "%APP%\MDEditor.exe"
 if "%1"=="dist" (
-    if exist %OUT%\MDEditor-windows-x64.zip del %OUT%\MDEditor-windows-x64.zip
-    powershell -NoProfile -Command "Compress-Archive -Path '%APP%' -DestinationPath '%OUT%\MDEditor-windows-x64.zip'" || exit /b 1
+    "%SystemRoot%\System32\tar.exe" -a -cf "%OUT%\MDEditor-windows-x64.tmp.zip" -C "%OUT%" MDEditor || exit /b 1
+    move /y "%OUT%\MDEditor-windows-x64.tmp.zip" "%OUT%\MDEditor-windows-x64.zip" >nul || exit /b 1
     echo Packed %OUT%\MDEditor-windows-x64.zip
 )
 exit /b 0
 
 :test
-cl %CFLAGS% /std:c17 /Fo%OUT%\obj\ /Fe%OUT%\test_md.exe src\buf.c src\markdown.c src\texmath.c tests\test_md.c || exit /b 1
-cl %CFLAGS% /std:c17 /Fo%OUT%\obj\ /Fe%OUT%\test_i18n.exe src\i18n.c tests\test_i18n.c || exit /b 1
+cl %CFLAGS% /std:c17 /Fo%OUT%\obj\ /Fe%OUT%\test_md.exe %CORE% shared\tests\test_md.c || exit /b 1
+cl %CFLAGS% /std:c17 /Fo%OUT%\obj\ /Fe%OUT%\test_i18n.exe %SHARED%\i18n.c shared\tests\test_i18n.c || exit /b 1
 %OUT%\test_md.exe || exit /b 1
-%OUT%\test_i18n.exe src\app.c win\main.c win\editor.c win\files.c win\find.c || exit /b 1
+%OUT%\test_i18n.exe win/main.c win/editor.c win/files.c win/find.c || exit /b 1
 exit /b 0
 
 :novs

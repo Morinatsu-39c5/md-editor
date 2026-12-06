@@ -1,18 +1,18 @@
 #!/bin/sh
-# make_icon.sh — generates the app icon SVGs and resources/AppIcon.icns.
+# make_icon.sh — generates the app icon SVGs and mac/resources/AppIcon.icns.
 #
 # Follows the macOS (Big Sur and later) app icon template on a 1024×1024
 # canvas: an 824×824 body inset 100 px with continuous (superellipse) corners,
 # a 10 px / 30 % drop shadow, a soft top highlight, and a simplified design
-# for the smallest sizes.  Text is outlined with CoreText (tools/glyphpath.c)
+# for the smallest sizes. Text is outlined with CoreText (mac/tools/glyphpath.c)
 # so the SVGs do not depend on installed fonts.
 #
 # Needs: clang, rsvg-convert (brew install librsvg), iconutil.
 set -e
-cd "$(dirname "$0")/.."
-OUT=resources/icon
+cd "$(dirname "$0")/../.."
+OUT=shared/resources/icon
 mkdir -p "$OUT" build
-clang -O2 -o build/glyphpath tools/glyphpath.c -framework CoreText -framework CoreGraphics -framework CoreFoundation
+clang -O2 -o build/glyphpath mac/tools/glyphpath.c -framework CoreText -framework CoreGraphics -framework CoreFoundation
 
 # Body: 824×824 rounded square at (100,100) with Apple-style continuous
 # corners (radius 185.4, 60 % corner smoothing — the construction used to
@@ -126,7 +126,7 @@ for s in 16 32 128 256 512; do
     render "$s" "icon_${s}x${s}.png"
     render "$((s * 2))" "icon_${s}x${s}@2x.png"
 done
-iconutil -c icns "$SET" -o resources/AppIcon.icns
+iconutil -c icns "$SET" -o mac/resources/AppIcon.icns
 rsvg-convert -w 1024 -h 1024 "$OUT/AppIcon.svg" -o "$OUT/AppIcon-1024.png"
-echo "Wrote $OUT/AppIcon.svg, $OUT/AppIcon-small.svg and resources/AppIcon.icns"
+echo "Wrote $OUT/AppIcon.svg, $OUT/AppIcon-small.svg and mac/resources/AppIcon.icns"
 

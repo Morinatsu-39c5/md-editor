@@ -1,12 +1,14 @@
 # MD Editor
 
-用 **C 语言**编写的 macOS 原生 Markdown 阅读 / 编辑器。
+用 **C 语言**编写的原生 Markdown 阅读 / 编辑器，支持 macOS 和 Windows。
 
-- Markdown 解析器是纯 C99（`src/markdown.c`），不依赖任何第三方库。
-- 界面通过 Objective-C 运行时（`objc_msgSend`）直接调用 Cocoa，全部是 C 代码，没有 `.m` 文件。
-- 预览使用系统自带的 WKWebView，可以离线使用。
+- 两个平台共用纯 C 的 Markdown 解析器、LaTeX 转换器、语法高亮、翻译和预览资源。
+- macOS 界面通过 Objective-C 运行时（`objc_msgSend`）调用 Cocoa，预览使用 WKWebView。
+- Windows 界面使用 Win32 和 RichEdit，预览使用 WebView2。安装运行时后，两版都可以离线预览本地文档。
 
-## 构建与运行
+## macOS 版
+
+### 构建与运行
 
 需要 Xcode 或 Command Line Tools（`xcode-select --install`），支持 macOS 12 及以上版本。
 
@@ -19,14 +21,14 @@ make run
 | `make` | 生成 `build/MDEditor.app` |
 | `make run` | 构建并启动 |
 | `make install` | 复制到 `/Applications` |
-| `make test` | 解析器单元测试（开启 ASan/UBSan） |
+| `make test` | 解析器及两平台翻译测试（开启 ASan/UBSan） |
 | `make selftest` | 驱动真实界面的自动化测试，截图保存在 `build/selftest/` |
-| `make icon` | 用 SVG 设计稿重新生成 `resources/AppIcon.icns`（需要 `brew install librsvg`） |
+| `make icon` | 重新生成 `mac/resources/AppIcon.icns` 和 `build/AppIcon.iconset`（需要 `brew install librsvg`） |
 | `make cli` | 命令行转换工具：`build/mdrender file.md > file.html` |
 
 也可以在终端用 `open -a build/MDEditor.app 文件.md` 打开文件，或者把 `.md` 文件拖到程序图标上。
 
-## 功能
+### 功能
 
 **文件夹（类似 VS Code）**
 - “文件 → 打开文件夹…”（⇧⌘O），或把文件夹拖到程序图标上；最近使用菜单里也会列出文件夹
@@ -58,7 +60,8 @@ make run
 - 把图片或文件拖进编辑器，会自动插入相对路径链接；粘贴截图会保存到文稿旁的 `assets/` 目录并插入引用
 - 在预览里勾选任务复选框，会同步修改源文本
 - **查找与替换**：⌘F 查找，⌥⌘F 查找并替换。查找栏在三种视图下都能用：输入即搜索，编辑器和预览中的所有匹配都会高亮，并显示“第几个 / 共几个”；可选区分大小写（Aa）、全字匹配（ab）和正则表达式（.*，替换时可用 `$1`）。↩ / ⌘G 下一个，⇧↩ / ⇧⌘G 上一个，⌥⌘R 替换，⌥⇧⌘R 全部替换（一次即可撤销），⌘E 查找所选内容，Esc 关闭
-- 撤销 / 重做、放大 / 缩小（⌘= / ⌘- / ⌘0，同时调整编辑器、预览和代码块的字号）
+- 撤销 / 重做。“显示 → 文字大小”（⌘= / ⌘- / ⌘0）调整编辑器、预览正文和代码的字号。
+- “显示 → 页面缩放”（⌃⌘= / ⌃⌘- / ⌃⌘0）以 25%–500% 同时缩放编辑器和预览，包括图片、表格和间距。状态栏右侧可拖动滑块、点 − / +、滚轮调整、双击滑轨回到 100%，或点百分比选择预设与自定义值。在编辑器或预览上也可以按住 ⌘ 滚动，或用触控板捏合。页面缩放独立于文字大小，应用会记住两个设置。
 - **首选项（⌘,）**，修改都立即生效，阅读位置保持不变：
   - **文字**：编辑器、预览正文、标题、代码块各自的字体、字号（标题为相对大小 50%–200%）和颜色；代码块的字体和颜色同时用于编辑器和预览，标题颜色也用于编辑器；导出 HTML / PDF 时沿用
   - **外观**：跟随系统 / 浅色 / 深色；背景透明度（0–70%，可透过窗口背景看到桌面，文字保持不透明，导出不受影响）；背景颜色；强调色（链接、编辑器中的标题、侧边栏当前项）
@@ -82,61 +85,95 @@ make run
 
 “帮助 → Markdown 语法示例”里有一份完整的演示文档。
 
-## Windows 版
+### 在另一台 Mac 验证
 
-`win/` 是 Windows 版：同样用 C 编写，直接调用 Win32 API。Markdown 解析、LaTeX 公式、编辑器语法高亮和界面翻译与 Mac 版共用 `src/` 中的同一份代码（`src/app.c` 除外），预览的 CSS / JS 和示例文档也共用 `resources/`。
+把 `MDEditor.bundle` 复制到 Mac，克隆后在仓库根目录运行以下命令。已通过其他途径取得仓库时，直接运行 `make` 命令。
 
-- 编辑器是系统自带的 RichEdit 控件（支持输入法、撤销 / 重做），预览是 Microsoft Edge WebView2（Windows 11 自带，Windows 10 一般也已安装）
-- 支持：文件 / 文件夹（资源管理器、自动刷新）/ 网址打开，大纲，三种视图和双向同步滚动，选区同步，列表续写，格式快捷键与工具栏状态，查找与替换（含正则），插入表格 / 链接 / 图片，拖入文件、粘贴截图（保存到 `assets/`），任务复选框，导出 HTML / PDF，打印，深色模式，四种界面语言，多窗口
-- 暂不支持：首选项窗口（字体、颜色、透明度、自定义快捷键）、标签页、接力（Handoff）
-
-**构建**：需要 Visual Studio 2022 或“Build Tools for Visual Studio 2022”（勾选“使用 C++ 的桌面开发”）。第一次构建会从 nuget.org 下载 WebView2 SDK。
-
-```bat
-win\build.bat        :: 生成 build\win\MDEditor\MDEditor.exe
-win\build.bat run    :: 构建并启动
-win\build.bat test   :: 解析器和翻译表测试
-win\build.bat dist   :: 打包为 build\win\MDEditor-windows-x64.zip
+```sh
+git clone MDEditor.bundle md-editor
+cd md-editor
+make test
+make selftest
+make run
 ```
 
-`MDEditor.exe` 需要和旁边的 `resources\` 文件夹放在一起。设置保存在注册表 `HKCU\Software\MDEditor`。Windows 快捷键用 Ctrl 代替 ⌘、Alt 代替 ⌥（例如分栏 Ctrl+Alt+2，替换 Ctrl+H，查找下一个 F3，全屏 F11）。
+`make selftest` 还需要 `python3`，会启动临时本地 HTTP 服务，报告和截图保存在 `build/selftest/`。在 `make run` 启动的窗口中，用包含图片和表格的长文档验证分栏、仅编辑器和仅预览三种模式。检查页面缩放和文字大小各自生效，中途缩放时阅读位置保持，100% 能复位，新窗口和重启后的窗口能恢复上次倍率。
 
-图标 `resources/AppIcon.ico` 由 `make icon` 生成的 `build/AppIcon.iconset` 打包而成：`powershell -File tools\make_ico.ps1`。
+## Windows 版
+
+### 运行和安装
+
+Windows 构建目标为 x64。在 Windows 10 或 Windows 11 上，解压 `MDEditor-windows-x64.zip` 后打开 `MDEditor\MDEditor.exe`。移动程序时请复制整个 `MDEditor` 文件夹，确保 `resources\` 和 EXE 在同一层。也可以把 Markdown 文件拖到 EXE 上，或以文件路径作为参数启动。
+
+预览、PDF 导出和打印需要 Microsoft Edge WebView2 Runtime。若预览提示缺少运行时，可安装 Microsoft 提供的 Evergreen Runtime。离线安装选择 x64 的 Evergreen Standalone Installer。[下载 WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section)
+
+### 从源码构建
+
+安装 Visual Studio 2022 或 Build Tools for Visual Studio 2022，勾选“使用 C++ 的桌面开发”，安装 MSVC x64/x86 编译工具和 Windows SDK。从仓库根目录在 PowerShell 或命令提示符运行下列命令。脚本会定位编译工具，首次构建时从 NuGet 下载 WebView2 SDK 到 `build\win\webview2\`。`test` 可直接运行，无需下载 WebView2 SDK。
+
+```bat
+.\win\build.bat
+.\win\build.bat run
+.\win\build.bat test
+.\win\build.bat dist
+```
+
+| 命令 | 作用 |
+| --- | --- |
+| `win\build.bat` | 生成 `build\win\MDEditor\MDEditor.exe` 并复制运行资源 |
+| `win\build.bat run` | 构建并启动 |
+| `win\build.bat test` | 运行 Markdown 解析器和两平台翻译测试 |
+| `win\build.bat dist` | 构建并生成 `build\win\MDEditor-windows-x64.zip` |
+
+### 功能与快捷键
+
+Windows 版支持文件 / 文件夹 / 网址打开、文件夹自动刷新、文档大纲、同步滚动和选区、列表续写、格式工具栏、正则查找与替换、表格 / 链接 / 图片插入、拖入文件、粘贴截图、任务复选框、HTML / PDF 导出、打印、深色模式、四种界面语言和多窗口。高级字体和颜色设置、自定义快捷键、标签页和接力由 macOS 版提供。
+
+| 操作 | 快捷键 |
+| --- | --- |
+| 打开文件夹 / 打开网址 | `Ctrl+Shift+O` / `Ctrl+L` |
+| 仅编辑器 / 分栏 / 仅预览 | `Ctrl+Alt+1` / `Ctrl+Alt+2` / `Ctrl+Alt+3` |
+| 切换侧栏 / 同步滚动 | `Ctrl+Alt+S` / `Ctrl+Alt+Y` |
+| 查找 / 替换 | `Ctrl+F` / `Ctrl+H` |
+| 下一个 / 上一个匹配 | `F3` / `Shift+F3` |
+| 放大 / 缩小 / 恢复文字大小 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| 放大 / 缩小 / 恢复页面缩放 | `Ctrl+Shift+=` / `Ctrl+Shift+-` / `Ctrl+Shift+0` |
+| 进入或退出全屏 | `F11` |
+
+“显示 → 文字大小”调整字号。“显示 → 页面缩放”以 25%–500% 缩放整个页面，包括图片、表格和间距。在编辑器或预览中按住 Ctrl 滚动滚轮可同步调整两边。状态栏右下角可以拖动滑块、点 − / + 跳到相邻的 10% 刻度、滚轮调整，或者点百分比选择预设和自定义倍率。滑块中点为 100%，双击滑轨可复位。触控设备上的预览捏合还可以触发 WebView2 的独立视口放大。文字大小和页面缩放都保存在 `HKCU\Software\MDEditor`。[WebView2 的捏合行为](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2settings5)
+
+Windows 的图标已随源码提供。若要更新图标，先在 macOS 上运行 `make icon` 生成 `build/AppIcon.iconset`，再用 Windows PowerShell 运行 `powershell -File win\tools\make_ico.ps1`，生成 `win/resources/AppIcon.ico`。
 
 ## iPad 版
 
-iPad 版已移到单独的仓库 `../マークダウン-iPad`。它复制了这里的 `src/`（除 `app.c`）和 `resources/` 中的共用文件，两边各自维护。
+iPad 版已移到单独的仓库 `../マークダウン-iPad`。它复制了桌面版的解析器及预览资源，两边各自维护。
 
 **连续互通（Handoff），双向**：在 Mac 上打开 iCloud 云盘里的 Markdown 文件时，iPad 的 Dock / App 切换器里会出现接力图标，点一下即可在 iPad 版打开同一个文件，并滚到 Mac 窗口当前显示的位置；反过来，iPad 版里正在看的 iCloud 云盘文件，也会出现在 Mac 的程序坞里，点一下就在 Mac 上打开并停在同一行（文件还没下载到这台 Mac 时会先从 iCloud 下载）。通过“打开网址…”打开、还没存成本地文件的文稿也能双向接力：传递的是下载地址和阅读位置，另一台设备会重新下载并停在同一行（已经开着同一网址且没改过的窗口会直接复用）。存成本地文件后按文件处理：存在 iCloud 云盘里就继续接力，存在别处就不再接力。两台设备需登录同一 Apple 账户并打开“接力”。
 
 接力只对 MD Editor 自己打开的文件有效。如果在访达里双击 .md 文件打开的是别的 App（例如 Xcode），请先选择“MD Editor → 设为 Markdown 文件的默认应用”（菜单项打勾表示已是默认）。
 
-接力要求两边的 App 由同一开发者团队签名，而且签名里要带团队 entitlement（`resources/MDEditor.entitlements`），macOS 只有在 App 内嵌了对应的描述文件（provisioning profile）时才允许这样签名的 App 启动。`make` 的做法：
+接力要求两边的 App 由同一开发者团队签名，而且签名里要带团队 entitlement（`mac/resources/MDEditor.entitlements`），macOS 只有在 App 内嵌了对应的描述文件（provisioning profile）时才允许这样签名的 App 启动。
 
 - 用 Makefile 中 `SIGN_ID`（默认 `Apple Development: aloxhydrogen@icloud.com (K7S738U5U9)`，团队 `RP988NK65J`）对应的本机证书签名，可以用 `make SIGN_ID="…"` 换成别的证书；
-- 在 `~/Library/Developer/Xcode/UserData/Provisioning Profiles` 里找 `RP988NK65J.local.mdeditor.app` 的未过期描述文件（`tools/find_profile.sh`），找到就嵌入为 `Contents/embedded.provisionprofile` 并带 entitlements 签名；
+- 在 `~/Library/Developer/Xcode/UserData/Provisioning Profiles` 里找 `RP988NK65J.local.mdeditor.app` 的未过期描述文件（`mac/tools/find_profile.sh`），找到就嵌入为 `Contents/embedded.provisionprofile` 并带 entitlements 签名；
 - 找不到描述文件时只用证书签名、不带 entitlements（App 照常可用，只是不能接力）；连证书也没有时退回临时签名（ad hoc）。
 
-描述文件含本机设备号，不放进仓库。免费开发者团队的描述文件 **7 天就过期**：过期后运行 `make profile`（用 `tools/profile-helper` 这个小工程让 Xcode 重新生成，需要已安装 XcodeGen 并在 Xcode 里登录 Apple 账户），它会重新签名，然后再 `make install`。已安装的 App 内嵌的描述文件过期后，macOS 可能拒绝启动它，届时同样重新 `make profile && make install` 即可。用 `codesign -d --entitlements - /Applications/MDEditor.app` 可以查看签名里的 entitlements。
+描述文件含本机设备号，不放进仓库。免费开发者团队的描述文件 **7 天就过期**：过期后运行 `make profile`（用 `mac/tools/profile-helper` 这个小工程让 Xcode 重新生成，需要已安装 XcodeGen 并在 Xcode 里登录 Apple 账户），它会重新签名，然后再 `make install`。已安装的 App 内嵌的描述文件过期后，macOS 可能拒绝启动它，届时同样重新 `make profile && make install` 即可。用 `codesign -d --entitlements - /Applications/MDEditor.app` 可以查看签名里的 entitlements。
 
 ## 代码结构
 
 ```
-src/markdown.c   Markdown → HTML 解析与渲染（块级树 + CommonMark 定界符算法）
-src/texmath.c    LaTeX 数学公式 → MathML
-src/i18n.c       界面文字的翻译（简体中文为键，繁體中文 / 日本語 / English）
-src/highlight.c  编辑器语法高亮的分词器
-src/app.c        Cocoa 界面（窗口、编辑器、预览、菜单、工具栏、导出）
-src/buf.c        动态字符串缓冲区
-win/             Windows 版（Win32 + RichEdit + WebView2）
-resources/       预览用的 CSS / JS、Info.plist、示例文档
-tests/           解析器单元测试和界面自测
-tools/mdrender.c 命令行转换工具
-tools/make_icon.sh  图标生成：SVG → 各尺寸 PNG → .icns
-tools/glyphpath.c   用 CoreText 把文字转换成 SVG 路径
-resources/icon/     图标 SVG 源文件
+Makefile           macOS 构建、测试和签名入口
+mac/               Cocoa 界面、应用包资源、签名工具、界面自测
+win/               Win32 + RichEdit + WebView2 界面、构建脚本、图标和清单
+shared/src/        Markdown 解析、LaTeX → MathML、语法高亮、翻译、缩放档位和字符串缓冲区
+shared/resources/  预览 CSS / JS、示例文档和图标设计稿
+shared/tests/      解析器和翻译测试
+shared/tools/      Markdown 转 HTML 的命令行工具源码
 ```
+
+macOS 和 Windows 在同一仓库的 `main` 分支并行维护。平台界面改动放在 `mac/` 或 `win/`，共用行为和资源放在 `shared/`。修改共用部分时可分别运行 `make test` 和 `win\build.bat test`，再在各自平台构建运行。
 
 ## 图标
 
-图标以“マークダウン”为主体，参照 Apple 的 macOS 图标模板设计：1024×1024 画布，主体为 824×824 的连续曲率圆角矩形（圆角半径 185.4，平滑度 60%），带 10 px 偏移、30% 透明度的投影和顶部高光。文字已转换为路径，不依赖本机字体。按照苹果对小尺寸图标的建议，16–64 px 使用简化图案“マ↓”，128 px 及以上显示完整文字。iPad 版的图标也由这份设计稿（`resources/icon/AppIcon.svg`）生成，生成脚本在 iPad 版仓库里。
+图标以“マークダウン”为主体，参照 Apple 的 macOS 图标模板设计：1024×1024 画布，主体为 824×824 的连续曲率圆角矩形（圆角半径 185.4，平滑度 60%），带 10 px 偏移、30% 透明度的投影和顶部高光。文字已转换为路径，不依赖本机字体。按照苹果对小尺寸图标的建议，16–64 px 使用简化图案“マ↓”，128 px 及以上显示完整文字。iPad 版的图标也由这份设计稿（`shared/resources/icon/AppIcon.svg`）生成，生成脚本在 iPad 版仓库里。

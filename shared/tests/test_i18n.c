@@ -2,7 +2,7 @@
  *   - every entry has all four languages, the same printf conversions, and no
  *     two entries share a translation in one language (live switching maps a
  *     shown string back to its key, so that must be unambiguous);
- *   - every T("…") in src/app.c (and in the files given on the command line,
+ *   - every T("…") in mac/app.c (and in the files given on the command line,
  *     e.g. the Windows front end) has an entry, and those files have no Chinese
  *     string literal outside T(…), so no UI text is left untranslated. */
 #include "../src/i18n.h"
@@ -128,10 +128,8 @@ int main(int argc, char **argv) {
     expect(i18n_lang_for_code("ja-JP") == LANG_JA, "ja-JP → 日本語");
     expect(i18n_lang_for_code("en-GB") == LANG_EN && i18n_lang_for_code("fr-FR") == LANG_EN, "others → English");
 
-    if (argc > 1)
-        for (int i = 1; i < argc; i++) scan_source(argv[i], !strcmp(argv[i], "src/app.c") ? 150 : 1);
-    else
-        scan_source("src/app.c", 150);
+    scan_source("mac/app.c", 150);
+    for (int i = 1; i < argc; i++) scan_source(argv[i], 1);
     printf("%d/%d passed\n", total - failures, total);
     return failures != 0;
 }

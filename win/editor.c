@@ -1,7 +1,7 @@
 /* editor.c — the Markdown source editor (RichEdit) and the live preview:
  * syntax colouring with the shared highlighter, list continuation, formatting
  * commands, two-way scroll sync and selection mirroring. The editing logic is
- * a port of the macOS app's (src/app.c), working on UTF-16 text. */
+ * a port of the macOS app's (mac/app.c), working on UTF-16 text. */
 #include "app.h"
 
 #include <commdlg.h>
@@ -1971,7 +1971,8 @@ static void wheel(Doc *d, int delta) {
     SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
     RECT r;
     GetClientRect(d->editor, &r);
-    double step = lines == WHEEL_PAGESCROLL ? (r.bottom - r.top) * 0.9 : lines * (d->line_px > 0 ? d->line_px : 24);
+    double step = lines == WHEEL_PAGESCROLL ? (r.bottom - r.top) * 0.9
+                                            : lines * (d->line_px > 0 ? d->line_px : 24) * S.page_zoom / 100.0;
     double px = -(double)delta / WHEEL_DELTA * step;
     if (!d->wheel_anim) {
         POINT sp;
@@ -2053,8 +2054,10 @@ static LRESULT CALLBACK editor_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT
         paste_image(d);
         return 0;
     case WM_MOUSEWHEEL:
-        if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {
-            command(d, GET_WHEEL_DELTA_WPARAM(wp) > 0 ? CMD_ZOOM_IN : CMD_ZOOM_OUT);
+        if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) { /* page zoom, like Ctrl+wheel in the preview */
+            d->zoom_wheel += GET_WHEEL_DELTA_WPARAM(wp);
+            while (d->zoom_wheel >= WHEEL_DELTA) d->zoom_wheel -= WHEEL_DELTA, page_zoom_step(1);
+            while (d->zoom_wheel <= -WHEEL_DELTA) d->zoom_wheel += WHEEL_DELTA, page_zoom_step(-1);
             return 0;
         }
         wheel(d, GET_WHEEL_DELTA_WPARAM(wp));

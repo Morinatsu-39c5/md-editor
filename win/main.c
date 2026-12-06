@@ -10,7 +10,7 @@
 #include <uxtheme.h>
 #include <windowsx.h>
 
-Settings S = {THEME_SYSTEM, -1, 1, MODE_SPLIT, 1, 1, 14, 16, 14, 240, 0};
+Settings S = {THEME_SYSTEM, -1, 1, MODE_SPLIT, 1, 1, 14, 16, 14, 240, 100, 0};
 Palette P;
 Doc *g_docs;
 HINSTANCE g_inst;
@@ -23,6 +23,7 @@ static HICON g_icon, g_icon_sm;
 #define WIN_CLASS L"MDEditorWindow"
 #define FLAT_CLASS L"MDFlatButton"
 #define PROMPT_CLASS L"MDPrompt"
+#define ZOOMBAR_CLASS L"MDZoomBar"
 
 /* ------------------------------------------------------------------ */
 /* settings (HKCU\Software\MDEditor)                                   */
@@ -57,6 +58,8 @@ static void load_settings(void) {
     S.body_size = (int)reg_get(L"BodySize", 16);
     S.code_size = (int)reg_get(L"CodeSize", 14);
     S.side_w = (int)reg_get(L"SidebarWidth", 240);
+    DWORD zoom = reg_get(L"PageZoom", PAGE_ZOOM_DEFAULT);
+    S.page_zoom = zoom >= PAGE_ZOOM_MIN && zoom <= PAGE_ZOOM_MAX ? (int)zoom : PAGE_ZOOM_DEFAULT;
     if (S.mode < 0 || S.mode > 2) S.mode = MODE_SPLIT;
     if (S.theme < 0 || S.theme > 2) S.theme = THEME_SYSTEM;
     if (S.lang_pref >= LANG_COUNT) S.lang_pref = -1;
@@ -92,6 +95,7 @@ void save_settings(void) {
     reg_set(k, L"BodySize", (DWORD)S.body_size);
     reg_set(k, L"CodeSize", (DWORD)S.code_size);
     reg_set(k, L"SidebarWidth", (DWORD)S.side_w);
+    reg_set(k, L"PageZoom", (DWORD)S.page_zoom);
     size_t n = 1;
     for (int i = 0; i < g_nrecent; i++) n += wcslen(g_recent[i].path) + 3;
     wchar_t *buf = calloc(n + 1, sizeof *buf), *p = buf;
@@ -371,6 +375,8 @@ static const Shortcut KEYS[] = {
     {CMD_MODE_EDITOR, '1', MC | MA}, {CMD_MODE_SPLIT, '2', MC | MA}, {CMD_MODE_PREVIEW, '3', MC | MA},
     {CMD_SIDEBAR, 'S', MC | MA}, {CMD_SYNC, 'Y', MC | MA}, {CMD_ZOOM_IN, VK_OEM_PLUS, MC}, {CMD_ZOOM_IN, VK_ADD, MC},
     {CMD_ZOOM_OUT, VK_OEM_MINUS, MC}, {CMD_ZOOM_OUT, VK_SUBTRACT, MC}, {CMD_ZOOM_RESET, '0', MC},
+    {CMD_PAGE_ZOOM_IN, VK_OEM_PLUS, MC | MS}, {CMD_PAGE_ZOOM_IN, VK_ADD, MC | MS}, {CMD_PAGE_ZOOM_OUT, VK_OEM_MINUS, MC | MS},
+    {CMD_PAGE_ZOOM_OUT, VK_SUBTRACT, MC | MS}, {CMD_PAGE_ZOOM_RESET, '0', MC | MS},
     {CMD_TOOLBAR, 'T', MC | MA | MS}, {CMD_FULLSCREEN, VK_F11, 0}, {CMD_SAMPLE, VK_F1, 0},
     {CMD_REDO, 'Z', MC | MS},
 };
@@ -548,9 +554,14 @@ static HMENU build_menu(HMENU *recent) {
     item(view, CMD_SIDEBAR, T("显示侧边栏"));
     item(view, CMD_SYNC, T("同步滚动"));
     sep(view);
-    item(view, CMD_ZOOM_IN, T("放大"));
-    item(view, CMD_ZOOM_OUT, T("缩小"));
-    item(view, CMD_ZOOM_RESET, T("实际大小"));
+    HMENU text = sub_plain(view, T("文字大小"));
+    item(text, CMD_ZOOM_IN, T("放大"));
+    item(text, CMD_ZOOM_OUT, T("缩小"));
+    item(text, CMD_ZOOM_RESET, T("实际大小"));
+    HMENU page = sub_plain(view, T("页面缩放"));
+    item(page, CMD_PAGE_ZOOM_IN, T("放大"));
+    item(page, CMD_PAGE_ZOOM_OUT, T("缩小"));
+    item(page, CMD_PAGE_ZOOM_RESET, T("实际大小"));
     sep(view);
     item(view, CMD_TOOLBAR, T("显示工具栏"));
     item(view, CMD_FULLSCREEN, T("进入全屏幕"));
@@ -1077,6 +1088,8 @@ static void create_children(Doc *d) {
     sidebar_create(d);
     editor_create(d);
     find_create(d);
+    d->zoombar = CreateWindowExW(0, ZOOMBAR_CLASS, L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, h, NULL, g_inst, d);
+    flat_tip(d, d->zoombar, T("页面缩放"));
     relocalize(d);
     set_fonts(d);
 }
@@ -1089,6 +1102,10 @@ void layout(Doc *d) {
     int tbh = S.toolbar ? dpi_scale(d, 44) : 0, sbh = dpi_scale(d, 24), gap = dpi_scale(d, 5);
     d->r_toolbar = (RECT){0, 0, W, tbh};
     d->r_status = (RECT){0, H - sbh, W, H};
+    if (d->zoombar) {
+        int zw = dpi_scale(d, 220);
+        SetWindowPos(d->zoombar, NULL, W - zw - dpi_scale(d, 8), H - sbh + 1, zw, sbh - 1, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     int top = tbh, bottom = H - sbh;
 
     /* toolbar */
@@ -1292,10 +1309,10 @@ static void paint(Doc *d, HDC dc) {
     SetTextColor(dc, P.muted);
     RECT sr = d->r_status;
     sr.left += dpi_scale(d, 12);
+    if (d->zoombar) sr.right -= dpi_scale(d, 236);
     DrawTextW(dc, d->status_text, -1, &sr, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
     if (d->downloading) {
         wchar_t *dl = wide(T("正在下载…"));
-        sr.right -= dpi_scale(d, 12);
         DrawTextW(dc, dl, -1, &sr, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
         free(dl);
     }
@@ -1619,6 +1636,9 @@ int command(Doc *d, int cmd) {
         apply_sizes();
         break;
     }
+    case CMD_PAGE_ZOOM_IN: page_zoom_step(1); break;
+    case CMD_PAGE_ZOOM_OUT: page_zoom_step(-1); break;
+    case CMD_PAGE_ZOOM_RESET: page_zoom_step(0); break;
     case CMD_ZOOM_RESET:
         S.editor_size = 14, S.body_size = 16, S.code_size = 14;
         apply_sizes();
@@ -1945,6 +1965,253 @@ static void wv_loaded(void *ctx, int ok) {
 }
 
 static void wv_nav(void *ctx, const char *url) { open_link((Doc *)ctx, url); }
+
+/* ---- page zoom: the editor (RichEdit zoom) and the preview (WebView2 zoom) together ---- */
+
+void apply_page_zoom(Doc *d) {
+    int z = S.page_zoom;
+    /* EM_SETZOOM (0, 0) turns zooming off; otherwise numerator / denominator */
+    SendMessageW(d->editor, EM_SETZOOM, z == 100 ? 0 : (WPARAM)z, z == 100 ? 0 : 100);
+    if (d->wv) wv_zoom(d->wv, z / 100.0);
+    InvalidateRect(d->hwnd, &d->r_status, FALSE);
+    if (d->zoombar) InvalidateRect(d->zoombar, NULL, FALSE);
+}
+
+void set_page_zoom(int z, int save) {
+    z = page_zoom_clamp(z);
+    S.page_zoom = z;
+    if (save) save_settings();
+    for (Doc *x = g_docs; x; x = x->next) {
+        int bottom;
+        double top = x->mode != MODE_PREVIEW ? editor_top(x, 0, &bottom) : 0;
+        x->from_preview = 1;
+        apply_page_zoom(x);
+        x->from_preview = 0;
+        if (x->mode != MODE_PREVIEW) scroll_editor_to(x, top, bottom); /* keep the reading position */
+        if (x->loaded) {
+            run_js(x, "mdInvalidateLayout()");
+            if (x->mode != MODE_EDITOR) preview_to(x, x->pv_top, x->pv_bottom);
+        }
+    }
+}
+
+void page_zoom_step(int dir) {
+    set_page_zoom(page_zoom_next(S.page_zoom, dir), 1);
+}
+
+/* ---- the zoom slider (like Word's): [-] ----|---- [+] 100%
+   The middle of the track is 100 %; the left half covers 25-100 %, the right
+   half 100-500 %. The buttons step by 10 %; the percentage opens presets. */
+
+typedef struct {
+    Doc *d;
+    int hover;    /* 1 minus, 2 track, 3 plus, 4 label, 0 none */
+    int dragging;
+} ZoomBar;
+
+enum { ZB_MINUS = 1, ZB_TRACK, ZB_PLUS, ZB_LABEL };
+
+/* the parts' rectangles: minus, track, plus, label */
+static void zb_parts(Doc *d, HWND h, RECT *m, RECT *t, RECT *p, RECT *l) {
+    RECT r;
+    GetClientRect(h, &r);
+    int b = dpi_scale(d, 22), lw = dpi_scale(d, 48), g = dpi_scale(d, 4);
+    *l = (RECT){r.right - lw, r.top, r.right, r.bottom};
+    *p = (RECT){l->left - g - b, r.top, l->left - g, r.bottom};
+    *m = (RECT){r.left, r.top, r.left + b, r.bottom};
+    *t = (RECT){m->right + g, r.top, p->left - g, r.bottom};
+}
+
+static int zb_hit(Doc *d, HWND h, POINT pt) {
+    RECT m, t, p, l;
+    zb_parts(d, h, &m, &t, &p, &l);
+    if (PtInRect(&m, pt)) return ZB_MINUS;
+    if (PtInRect(&p, pt)) return ZB_PLUS;
+    if (PtInRect(&l, pt)) return ZB_LABEL;
+    if (PtInRect(&t, pt)) return ZB_TRACK;
+    return 0;
+}
+
+static void zb_drag(Doc *d, HWND h, int x) {
+    RECT m, t, p, l;
+    zb_parts(d, h, &m, &t, &p, &l);
+    int pad = dpi_scale(d, 5);
+    int z = page_zoom_from_slider((double)(x - t.left - pad) / (double)(t.right - t.left - 2 * pad));
+    if (z != S.page_zoom) set_page_zoom(z, 0);
+}
+
+static void zb_presets(Doc *d, HWND h) {
+    HMENU m = CreatePopupMenu();
+    for (int i = page_zoom_level_count - 1; i >= 0; i--) {
+        int z = page_zoom_levels[i];
+        wchar_t t[16];
+        swprintf(t, 16, L"%d%%", z);
+        AppendMenuW(m, MF_STRING | (z == S.page_zoom ? MF_CHECKED : 0), (UINT_PTR)z, t);
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    wchar_t *c = wide(T("自定义…"));
+    AppendMenuW(m, MF_STRING, 1, c);
+    free(c);
+    RECT r;
+    GetWindowRect(h, &r);
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_BOTTOMALIGN, r.right, r.top, 0, d->hwnd, NULL);
+    DestroyMenu(m);
+    if (cmd == 1) {
+        wchar_t cur[16];
+        swprintf(cur, 16, L"%d", S.page_zoom);
+        wchar_t *vals[1] = {wdup(cur)};
+        if (prompt(d->hwnd, T("页面缩放"), T("输入 25 到 500 之间的百分比。"), 1, NULL, vals, T("好"), 1)) {
+            wchar_t *end;
+            long z = wcstol(vals[0], &end, 10);
+            if (!*end && z >= PAGE_ZOOM_MIN && z <= PAGE_ZOOM_MAX) set_page_zoom((int)z, 1);
+        }
+        free(vals[0]);
+    } else if (cmd > 1) {
+        set_page_zoom(cmd, 1);
+    }
+}
+
+static LRESULT CALLBACK zoombar_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    ZoomBar *zb = (ZoomBar *)GetWindowLongPtrW(h, GWLP_USERDATA);
+    switch (msg) {
+    case WM_NCCREATE: {
+        ZoomBar *n = calloc(1, sizeof *n);
+        n->d = ((CREATESTRUCTW *)lp)->lpCreateParams;
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)n);
+        break;
+    }
+    case WM_NCDESTROY:
+        free(zb);
+        SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+        break;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        Doc *d = zb->d;
+        PAINTSTRUCT ps;
+        HDC wdc = BeginPaint(h, &ps);
+        RECT cr;
+        GetClientRect(h, &cr);
+        HDC dc = CreateCompatibleDC(wdc);
+        HBITMAP bmp = CreateCompatibleBitmap(wdc, cr.right, cr.bottom), ob = SelectObject(dc, bmp);
+        FillRect(dc, &cr, g_br_bar);
+        RECT m, t, p, l;
+        zb_parts(d, h, &m, &t, &p, &l);
+        /* hover backgrounds */
+        RECT *hr = zb->hover == ZB_MINUS ? &m : zb->hover == ZB_PLUS ? &p : zb->hover == ZB_LABEL ? &l : NULL;
+        if (hr) {
+            HBRUSH hb = CreateSolidBrush(P.hover);
+            RECT rr = *hr;
+            InflateRect(&rr, 0, -dpi_scale(d, 2));
+            FillRect(dc, &rr, hb);
+            DeleteObject(hb);
+        }
+        int s = (d->dpi + 48) / 96, cy = (cr.top + cr.bottom) / 2;
+        HPEN pen = CreatePen(PS_SOLID, s, P.muted), op = SelectObject(dc, pen);
+        /* minus and plus */
+        int cx = (m.left + m.right) / 2, a = dpi_scale(d, 5);
+        MoveToEx(dc, cx - a, cy, NULL);
+        LineTo(dc, cx + a + 1, cy);
+        cx = (p.left + p.right) / 2;
+        MoveToEx(dc, cx - a, cy, NULL);
+        LineTo(dc, cx + a + 1, cy);
+        MoveToEx(dc, cx, cy - a, NULL);
+        LineTo(dc, cx, cy + a + 1);
+        /* the track, the 100 % tick and the thumb */
+        int pad = dpi_scale(d, 5), x0 = t.left + pad, x1 = t.right - pad;
+        MoveToEx(dc, x0, cy, NULL);
+        LineTo(dc, x1, cy);
+        int mid = (x0 + x1) / 2, tk = dpi_scale(d, 4);
+        MoveToEx(dc, mid, cy - tk, NULL);
+        LineTo(dc, mid, cy + tk + 1);
+        SelectObject(dc, op);
+        DeleteObject(pen);
+        int tx = x0 + (int)(page_zoom_slider_position(S.page_zoom) * (x1 - x0) + 0.5), tw = dpi_scale(d, 3), th = dpi_scale(d, 7);
+        RECT thumb = {tx - tw, cy - th, tx + tw + 1, cy + th + 1};
+        HBRUSH tb = CreateSolidBrush(zb->dragging || zb->hover == ZB_TRACK ? P.accent : P.fg);
+        HGDIOBJ obr = SelectObject(dc, tb), opn = SelectObject(dc, GetStockObject(NULL_PEN));
+        RoundRect(dc, thumb.left, thumb.top, thumb.right, thumb.bottom, tw * 2, tw * 2);
+        SelectObject(dc, obr);
+        SelectObject(dc, opn);
+        DeleteObject(tb);
+        /* the percentage */
+        wchar_t z[16];
+        swprintf(z, 16, L"%d%%", S.page_zoom);
+        HFONT of = SelectObject(dc, d->f_small);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, P.muted);
+        DrawTextW(dc, z, -1, &l, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        SelectObject(dc, of);
+        BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
+        SelectObject(dc, ob);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (zb->dragging) {
+            zb_drag(zb->d, h, pt.x);
+            return 0;
+        }
+        int hit = zb_hit(zb->d, h, pt);
+        if (hit != zb->hover) {
+            zb->hover = hit;
+            InvalidateRect(h, NULL, FALSE);
+            TRACKMOUSEEVENT tme = {sizeof tme, TME_LEAVE, h, 0};
+            TrackMouseEvent(&tme);
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        if (!zb->dragging) {
+            zb->hover = 0;
+            InvalidateRect(h, NULL, FALSE);
+        }
+        return 0;
+    case WM_LBUTTONDOWN: {
+        POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        switch (zb_hit(zb->d, h, pt)) {
+        case ZB_MINUS: set_page_zoom(page_zoom_increment(S.page_zoom, -1), 1); break;
+        case ZB_PLUS: set_page_zoom(page_zoom_increment(S.page_zoom, 1), 1); break;
+        case ZB_LABEL: zb_presets(zb->d, h); break;
+        case ZB_TRACK:
+            zb->dragging = 1;
+            SetCapture(h);
+            zb_drag(zb->d, h, pt.x);
+            break;
+        }
+        return 0;
+    }
+    case WM_LBUTTONDBLCLK: {
+        POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (zb_hit(zb->d, h, pt) == ZB_TRACK) page_zoom_step(0);
+        return 0;
+    }
+    case WM_LBUTTONUP:
+    case WM_CAPTURECHANGED:
+        if (zb->dragging) {
+            zb->dragging = 0;
+            if (msg == WM_LBUTTONUP) ReleaseCapture();
+            save_settings();
+            InvalidateRect(h, NULL, FALSE);
+        }
+        return 0;
+    case WM_MOUSEWHEEL: /* wheel over the slider: one step */
+        page_zoom_step(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1);
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+/* Ctrl+wheel in the preview: the editor and the other windows follow. */
+static void wv_zoomed(void *ctx, double factor) {
+    Doc *d = ctx;
+    int z = (int)(factor * 100 + 0.5);
+    if (z != S.page_zoom) set_page_zoom(z, 1);
+    else if (factor != S.page_zoom / 100.0) wv_zoom(d->wv, S.page_zoom / 100.0);
+}
 static int wv_key(void *ctx, UINT vk, int down) { return handle_key((Doc *)ctx, vk, down); }
 static void wv_focus_cb(void *ctx) { (void)ctx; }
 static void wv_crashed(void *ctx) {
@@ -1986,12 +2253,13 @@ Doc *doc_new(void) {
     HMENU recent;
     CreateWindowExW(0, WIN_CLASS, L"MD Editor", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, w, hh, NULL, build_menu(&recent), g_inst, d);
     theme_window(d);
-    WVCallbacks cb = {d, wv_ready, wv_message, wv_loaded, wv_nav, wv_key, wv_focus_cb, wv_crashed};
+    WVCallbacks cb = {d, wv_ready, wv_message, wv_loaded, wv_nav, wv_key, wv_focus_cb, wv_crashed, wv_zoomed};
     d->wv = wv_new(d->hwnd, &cb);
     if (d->wv) {
         wv_color_scheme(d->wv, S.theme == THEME_SYSTEM ? 0 : S.theme == THEME_LIGHT ? 1 : 2);
         wv_background(d->wv, P.bg);
     }
+    apply_page_zoom(d);
     set_text(d, L"");
     update_title(d);
     apply_layout(d);
@@ -2102,6 +2370,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     pc.lpszClassName = PROMPT_CLASS;
     pc.hIcon = g_icon;
     RegisterClassExW(&pc);
+    WNDCLASSEXW zc = {sizeof zc};
+    zc.style = CS_DBLCLKS;
+    zc.lpfnWndProc = zoombar_proc;
+    zc.hInstance = inst;
+    zc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    zc.lpszClassName = ZOOMBAR_CLASS;
+    RegisterClassExW(&zc);
 
     wchar_t data[MAX_PATH], err[256] = L"";
     if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, data))) wcscat(data, L"\\MDEditor\\WebView2");

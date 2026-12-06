@@ -12,10 +12,11 @@
 #include <richole.h>
 #include <tom.h>
 
-#include "../src/buf.h"
-#include "../src/highlight.h"
-#include "../src/i18n.h"
-#include "../src/markdown.h"
+#include "../shared/src/buf.h"
+#include "../shared/src/highlight.h"
+#include "../shared/src/i18n.h"
+#include "../shared/src/markdown.h"
+#include "../shared/src/page_zoom.h"
 #include "webview.h"
 
 #define N_(s) (s) /* marked for translation; T() is applied where it is used */
@@ -34,6 +35,7 @@ enum {
     CMD_H0, CMD_H1, CMD_H2, CMD_H3, CMD_H4, CMD_H5, CMD_H6,
     CMD_QUOTE, CMD_UL, CMD_OL, CMD_TASK, CMD_CODEBLOCK, CMD_TABLE, CMD_HR, CMD_TOC, CMD_INDENT, CMD_OUTDENT,
     CMD_MODE_EDITOR, CMD_MODE_SPLIT, CMD_MODE_PREVIEW, CMD_SIDEBAR, CMD_SYNC, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET,
+    CMD_PAGE_ZOOM_IN, CMD_PAGE_ZOOM_OUT, CMD_PAGE_ZOOM_RESET,
     CMD_TOOLBAR, CMD_FULLSCREEN, CMD_THEME_SYSTEM, CMD_THEME_LIGHT, CMD_THEME_DARK,
     CMD_LANG_SYSTEM, CMD_LANG_0, /* … CMD_LANG_0 + LANG_COUNT - 1 */
     CMD_SAMPLE = CMD_LANG_0 + 8, CMD_ABOUT, CMD_HEADING_MENU,
@@ -139,8 +141,10 @@ struct Doc {
     /* smooth wheel scrolling of the editor */
     double wheel_y, wheel_target, wheel_t, line_px;
     int wheel_anim, wheel_rest;
+    int zoom_wheel; /* Ctrl+wheel delta not yet turned into a zoom step */
     double goto_line;
     HWND last_focus;
+    HWND zoombar; /* the zoom slider at the right of the status bar */
     wchar_t status_text[512];
     Doc *next;
 };
@@ -150,6 +154,7 @@ typedef struct {
     int theme, lang_pref, sync, mode, sidebar, toolbar;
     int editor_size, body_size, code_size; /* px, like the Mac app's points */
     int side_w;
+    int page_zoom; /* percent: scales everything in the editor and the preview */
     int dark; /* resolved */
 } Settings;
 
@@ -197,6 +202,9 @@ void flat_tip(Doc *d, HWND h, const char *tip);
 void editor_context_menu(Doc *d, int x, int y);
 int handle_key(Doc *d, UINT vk, int down);
 void theme_control(HWND h);
+void page_zoom_step(int dir); /* +1 / -1, or 0 for 100 % */
+void set_page_zoom(int z, int save);
+void apply_page_zoom(Doc *d);
 
 /* ---- editor.c ---- */
 void editor_create(Doc *d);

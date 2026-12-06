@@ -1,9 +1,9 @@
-# make_ico.ps1 — resources/AppIcon.ico for the Windows app, from the PNGs that
+# make_ico.ps1 — win/resources/AppIcon.ico from the PNGs that
 # `make icon` renders into build/AppIcon.iconset (16–64 px use the simplified
 # design). 24 and 48 px are scaled from the next larger image.
-#   powershell -ExecutionPolicy Bypass -File tools\make_ico.ps1 [iconset-dir] [out.ico]
+#   powershell -ExecutionPolicy Bypass -File win\tools\make_ico.ps1 [iconset-dir] [out.ico]
 param(
-    [string]$IconSet = (Join-Path $PSScriptRoot "..\build\AppIcon.iconset"),
+    [string]$IconSet = (Join-Path $PSScriptRoot "..\..\build\AppIcon.iconset"),
     [string]$Out = (Join-Path $PSScriptRoot "..\resources\AppIcon.ico")
 )
 Add-Type -AssemblyName System.Drawing

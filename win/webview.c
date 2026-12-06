@@ -18,6 +18,7 @@ struct WV {
     int visible, dead, pending_scheme;
     COREWEBVIEW2_COLOR bg;
     int has_bg;
+    double zoom;
     wchar_t *pending_url;
     wchar_t *allow; /* the page we navigate to ourselves */
     WV *next_pending;
@@ -178,6 +179,17 @@ static HRESULT STDMETHODCALLTYPE on_focus(ICoreWebView2FocusChangedEventHandler 
 }
 VT(ICoreWebView2FocusChangedEventHandler, on_focus);
 
+static HRESULT STDMETHODCALLTYPE on_zoom(ICoreWebView2ZoomFactorChangedEventHandler *self, ICoreWebView2Controller *sender, IUnknown *args) {
+    WV *w = ((Handler *)self)->wv;
+    double z = 1.0;
+    if (w->dead || FAILED(ICoreWebView2Controller_get_ZoomFactor(sender, &z))) return S_OK;
+    if (z > w->zoom - 0.001 && z < w->zoom + 0.001) return S_OK; /* our own change */
+    w->zoom = z;
+    if (w->cb.zoomed) w->cb.zoomed(w->cb.ctx, z);
+    return S_OK;
+}
+VT(ICoreWebView2ZoomFactorChangedEventHandler, on_zoom);
+
 /* ---- creation ---- */
 
 static void apply_scheme(WV *w);
@@ -200,7 +212,7 @@ static HRESULT STDMETHODCALLTYPE on_controller(ICoreWebView2CreateCoreWebView2Co
     ICoreWebView2Settings *s = NULL;
     if (SUCCEEDED(ICoreWebView2_get_Settings(w->web, &s)) && s) {
         ICoreWebView2Settings_put_IsStatusBarEnabled(s, FALSE);
-        ICoreWebView2Settings_put_IsZoomControlEnabled(s, FALSE);
+        ICoreWebView2Settings_put_IsZoomControlEnabled(s, TRUE); /* Ctrl+wheel is reported back by on_zoom. */
         ICoreWebView2Settings_put_AreDefaultContextMenusEnabled(s, TRUE);
         ICoreWebView2Settings3 *s3 = NULL;
         if (SUCCEEDED(ICoreWebView2Settings_QueryInterface(s, &IID_ICoreWebView2Settings3, (void **)&s3)) && s3) {
@@ -231,6 +243,11 @@ static HRESULT STDMETHODCALLTYPE on_controller(ICoreWebView2CreateCoreWebView2Co
     h_release(h);
     h = handler(&on_focus_vt, w, NULL, NULL);
     ICoreWebView2Controller_add_GotFocus(ctrl, h, &tok);
+    h_release(h);
+    if (w->zoom > 0) ICoreWebView2Controller_put_ZoomFactor(ctrl, w->zoom);
+    else w->zoom = 1.0;
+    h = handler(&on_zoom_vt, w, NULL, NULL);
+    ICoreWebView2Controller_add_ZoomFactorChanged(ctrl, h, &tok);
     h_release(h);
 
     if (w->has_bg) wv_background(w, RGB(w->bg.R, w->bg.G, w->bg.B));
@@ -413,6 +430,12 @@ void wv_color_scheme(WV *w, int scheme) {
     if (!w) return;
     w->pending_scheme = scheme;
     apply_scheme(w);
+}
+
+void wv_zoom(WV *w, double factor) {
+    if (!w) return;
+    w->zoom = factor;
+    if (w->ctrl) ICoreWebView2Controller_put_ZoomFactor(w->ctrl, factor);
 }
 
 void wv_background(WV *w, COLORREF c) {

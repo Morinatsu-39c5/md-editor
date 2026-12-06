@@ -97,6 +97,7 @@
      scroll sync never forces a layout per scroll event. */
   var posCache = null;
   function invalidate() { posCache = null; }
+  window.mdInvalidateLayout = invalidate;
   document.addEventListener('load', invalidate, true);   /* images */
   document.addEventListener('toggle', invalidate, true); /* <details> */
   function positions() {

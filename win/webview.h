@@ -24,6 +24,8 @@ typedef struct {
     void (*focus)(void *ctx);
     /* the page's renderer process died */
     void (*crashed)(void *ctx);
+    /* the browser zoom changed, e.g. with Ctrl+wheel: the new factor */
+    void (*zoomed)(void *ctx, double factor);
 } WVCallbacks;
 
 /* Starts creating the shared browser environment (asynchronous). Returns 0 when
@@ -44,6 +46,8 @@ void wv_eval(WV *w, const char *js_utf8);
 void wv_eval_cb(WV *w, const char *js_utf8, void (*done)(void *ctx, const char *json), void *ctx);
 /* 0 = follow the system, 1 = light, 2 = dark */
 void wv_color_scheme(WV *w, int scheme);
+/* page zoom, 1.0 = 100 % */
+void wv_zoom(WV *w, double factor);
 void wv_background(WV *w, COLORREF c);
 /* Prints the page to a PDF file (asynchronous); `done(ctx, ok)` afterwards. */
 int wv_print_pdf(WV *w, const wchar_t *path, double margin_inches, void (*done)(void *ctx, int ok), void *ctx);

@@ -13,6 +13,7 @@
 
 #define N_(s) (s) /* marked for translation; T() is applied where it is used */
 #include "markdown.h"
+#include "page_zoom.h"
 
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreServices/CoreServices.h>
@@ -161,6 +162,9 @@ static const char *const FMT_ACTIONS[4] = {"fmtBold:", "fmtItalic:", "fmtStrike:
 typedef struct Doc Doc;
 struct Doc {
     id window, ctrl, split, editor_view, tv, web, status, seg;
+    id zoom_slider, zoom_percent;
+    int zoom_gesture_base;
+    double zoom_wheel;
     id sidebar, side_split, files_section, outline_section, files_title; /* left sidebar */
     id table, tree;                                                     /* outline table, file tree */
     id storage; /* not retained by the text view; kept alive for the app's lifetime */
@@ -228,6 +232,7 @@ static double g_transparency;        /* of the window background, 0 … 0.7 */
 static char g_bg_color[8], g_accent[8]; /* "" = default */
 static int g_lang_pref = -1;         /* LANG_*, or -1 to follow the system */
 static int g_sync = 1;
+static int g_page_zoom = PAGE_ZOOM_DEFAULT;
 static char *g_css, *g_js;
 static id g_recent_menu, g_app_delegate;
 static id g_base_attrs, g_kind_attrs[HL_COUNT];
@@ -1813,6 +1818,15 @@ static void start_watching(Doc *d) {
 }
 
 static id make_toolbar(Doc *d);
+static void make_page_zoom_bar(Doc *d, id content, double width);
+static void apply_page_zoom(Doc *d);
+
+static void add_page_zoom_gesture(id view, id target) {
+    id gesture = MSG(id, id, SEL)(send(C("NSMagnificationGestureRecognizer"), "alloc"),
+                                  S("initWithTarget:action:"), target, S("pageZoomGesture:"));
+    send1(view, "addGestureRecognizer:", gesture);
+    release(gesture);
+}
 
 static void apply_window_style(Doc *d);
 
@@ -1843,10 +1857,11 @@ static Doc *doc_new(int show) {
 
     /* status bar */
     id status = send1(C("NSTextField"), "labelWithString:", NSS(""));
-    sendR(status, "setFrame:", (CGRect){{14, 4}, {W - 28, 16}});
+    sendR(status, "setFrame:", (CGRect){{14, 4}, {W - 246, 16}});
     sendL(status, "setAutoresizingMask:", 2 | 32);
     send1(status, "setFont:", MSG(id, double, double)(C("NSFont"), S("monospacedDigitSystemFontOfSize:weight:"), 11, 0));
     send1(status, "setTextColor:", color("secondaryLabelColor"));
+    sendL(send(status, "cell"), "setLineBreakMode:", 4); /* truncate the tail */
     d->status = status;
     id sep = MSG(id, CGRect)(send(C("NSBox"), "alloc"), S("initWithFrame:"), (CGRect){{0, SB}, {W, 1}});
     sendL(sep, "setBoxType:", 2);
@@ -1904,6 +1919,8 @@ static Doc *doc_new(int show) {
     id escroll = MSG(id, CGRect)(send(C("NSScrollView"), "alloc"), S("initWithFrame:"), (CGRect){{0, 0}, {500, H}});
     sendB(escroll, "setHasVerticalScroller:", YES);
     sendL(escroll, "setBorderType:", 0);
+    sendD(escroll, "setMinMagnification:", PAGE_ZOOM_MIN / 100.0);
+    sendD(escroll, "setMaxMagnification:", PAGE_ZOOM_MAX / 100.0);
     CGSize cs = MSG(CGSize)(escroll, S("contentSize"));
     id storage = alloc_init("NSTextStorage");
     d->storage = storage;
@@ -1950,12 +1967,15 @@ static Doc *doc_new(int show) {
     release(cfg);
     send1(web, "setNavigationDelegate:", d->ctrl);
     d->web = web;
+    add_page_zoom_gesture(escroll, d->ctrl);
+    add_page_zoom_gesture(web, d->ctrl);
 
     /* escroll and web stay owned by the Doc */
     release(tv);
     send1(content, "addSubview:", split);
     send1(content, "addSubview:", sep);
     send1(content, "addSubview:", status);
+    make_page_zoom_bar(d, content, W);
     release(split);
     release(sep);
 
@@ -1975,6 +1995,7 @@ static Doc *doc_new(int show) {
     update_title(d);
     apply_sidebar(d);
     apply_layout(d);
+    apply_page_zoom(d);
     load_preview_shell(d);
     render_doc(d);
 
@@ -4034,6 +4055,8 @@ static void read_str(const char *key, char *out, size_t n) {
 
 static void load_settings(void) {
     id ud = defaults();
+    long zoom = MSG(long, id)(ud, S("integerForKey:"), NSS("PageZoom"));
+    g_page_zoom = zoom >= PAGE_ZOOM_MIN && zoom <= PAGE_ZOOM_MAX ? (int)zoom : PAGE_ZOOM_DEFAULT;
     id dk[PF_COUNT + 3], dv[PF_COUNT + 3];
     for (int k = 0; k < PF_COUNT; k++) dk[k] = NSS(FP_KEYS[k][1]), dv[k] = num_d(FP_DEFAULT_SIZE[k]);
     dk[PF_COUNT] = NSS("Theme"), dv[PF_COUNT] = num_l(THEME_SYSTEM);
@@ -4264,6 +4287,136 @@ static void ctrl_fontReset(id self, SEL _cmd, id s) {
     g_fp[PF_EDITOR].size = FP_DEFAULT_SIZE[PF_EDITOR], g_fp[PF_BODY].size = FP_DEFAULT_SIZE[PF_BODY];
     g_fp[PF_CODE].size = FP_DEFAULT_SIZE[PF_CODE];
     apply_settings();
+}
+
+static void make_page_zoom_bar(Doc *d, id content, double width) {
+    find_text_button(content, "−", T("缩小页面"), "pageZoomIncrement:", d->ctrl, (CGRect){{width - 224, 1}, {25, 22}}, 0);
+    id slider = MSG(id, CGRect)(send(C("MDZoomSlider"), "alloc"), S("initWithFrame:"), (CGRect){{width - 197, 1}, {112, 22}});
+    sendL(slider, "setAutoresizingMask:", 1);
+    sendL(slider, "setControlSize:", 1);
+    sendD(slider, "setMinValue:", 0);
+    sendD(slider, "setMaxValue:", 1);
+    sendL(slider, "setNumberOfTickMarks:", 3);
+    sendB(slider, "setContinuous:", YES);
+    send1(slider, "setToolTip:", NSS(T("页面缩放")));
+    send1(slider, "setAccessibilityLabel:", NSS(T("页面缩放")));
+    send1(slider, "setTarget:", d->ctrl);
+    MSG(void, SEL)(slider, S("setAction:"), S("pageZoomSlider:"));
+    send1(content, "addSubview:", slider);
+    d->zoom_slider = slider;
+    release(slider);
+    id more = find_text_button(content, "+", T("放大页面"), "pageZoomIncrement:", d->ctrl, (CGRect){{width - 85, 1}, {25, 22}}, 0);
+    sendL(more, "setTag:", 1);
+    d->zoom_percent = find_text_button(content, "", T("页面缩放"), "pageZoomPresets:", d->ctrl,
+                                       (CGRect){{width - 59, 1}, {55, 22}}, 0);
+}
+
+static void apply_page_zoom(Doc *d) {
+    double factor = g_page_zoom / 100.0;
+    d->from_preview = 1;
+    sendD(d->editor_view, "setMagnification:", factor);
+    if (d->shown_e) {
+        CGRect clip = getRect(send(d->editor_view, "contentView"), "bounds");
+        CGRect frame = getRect(d->tv, "frame");
+        if (clip.size.width > 0 && frame.size.width != clip.size.width)
+            MSG(void, CGSize)(d->tv, S("setFrameSize:"), (CGSize){clip.size.width, frame.size.height});
+    }
+    d->from_preview = 0;
+    sendD(d->web, "setPageZoom:", factor);
+    sendD(d->zoom_slider, "setDoubleValue:", page_zoom_slider_position(g_page_zoom));
+    char label[16];
+    snprintf(label, sizeof label, "%d%%", g_page_zoom);
+    send1(d->zoom_percent, "setTitle:", NSS(label));
+}
+
+static void set_page_zoom(int zoom) {
+    int value = page_zoom_clamp(zoom);
+    if (value == g_page_zoom) return;
+    g_page_zoom = value;
+    MSG(void, long, id)(defaults(), S("setInteger:forKey:"), g_page_zoom, NSS("PageZoom"));
+    for (Doc *d = g_docs; d; d = d->next) {
+        double top = 0, frac;
+        long total;
+        int bottom;
+        if (d->shown_e) {
+            top = (double)editor_top_line(d, 0, &frac, &total, &bottom);
+            top += frac;
+        }
+        apply_page_zoom(d);
+        if (d->shown_e) scroll_editor_to(d, top, bottom);
+        if (d->loaded) {
+            run_js(d, "mdInvalidateLayout()");
+            if (d->shown_p) preview_to(d, d->pv_top, d->pv_bottom);
+        }
+    }
+}
+
+static void ctrl_pageZoomStep(id self, SEL _cmd, id sender) {
+    set_page_zoom(page_zoom_next(g_page_zoom, (int)getL(sender, "tag")));
+}
+
+static void ctrl_pageZoomIncrement(id self, SEL _cmd, id sender) {
+    set_page_zoom(page_zoom_increment(g_page_zoom, getL(sender, "tag") ? 1 : -1));
+}
+
+static void ctrl_pageZoomSlider(id self, SEL _cmd, id slider) {
+    set_page_zoom(page_zoom_from_slider(getD(slider, "doubleValue")));
+    sendD(slider, "setDoubleValue:", page_zoom_slider_position(g_page_zoom));
+}
+
+static void ctrl_pageZoomSet(id self, SEL _cmd, id item) { set_page_zoom((int)getL(item, "tag")); }
+
+static void ctrl_pageZoomCustom(id self, SEL _cmd, id item) {
+    char current[16];
+    snprintf(current, sizeof current, "%d", g_page_zoom);
+    id result = ask_name(T("页面缩放"), T("输入 25 到 500 之间的百分比。"), current, T("好"));
+    if (result) {
+        char *end;
+        long zoom = strtol(UTF8(result), &end, 10);
+        if (!*end && zoom >= PAGE_ZOOM_MIN && zoom <= PAGE_ZOOM_MAX) set_page_zoom((int)zoom);
+    }
+}
+
+static void ctrl_pageZoomPresets(id self, SEL _cmd, id button) {
+    id menu = alloc_init("NSMenu");
+    for (int i = page_zoom_level_count - 1; i >= 0; i--) {
+        int zoom = page_zoom_levels[i];
+        char label[16];
+        snprintf(label, sizeof label, "%d%%", zoom);
+        id it = menu_item(menu, label, "pageZoomSet:", NULL, 0, zoom);
+        send1(it, "setTarget:", self);
+        sendL(it, "setState:", zoom == g_page_zoom);
+    }
+    send1(menu, "addItem:", send(C("NSMenuItem"), "separatorItem"));
+    id custom = menu_item(menu, T("自定义…"), "pageZoomCustom:", NULL, 0, 0);
+    send1(custom, "setTarget:", self);
+    MSG(BOOL, id, CGPoint, id)(menu, S("popUpMenuPositioningItem:atLocation:inView:"), nil, (CGPoint){0, 22}, button);
+    release(menu);
+}
+
+static void ctrl_pageZoomGesture(id self, SEL _cmd, id sender) {
+    DOC_OR_RETURN();
+    long state = getL(sender, "state");
+    if (state == 1) d->zoom_gesture_base = g_page_zoom; /* began */
+    if (state >= 1 && state <= 3 && d->zoom_gesture_base) {
+        double zoom = d->zoom_gesture_base * (1 + getD(sender, "magnification"));
+        set_page_zoom(zoom >= PAGE_ZOOM_MAX ? PAGE_ZOOM_MAX : zoom <= PAGE_ZOOM_MIN ? PAGE_ZOOM_MIN : (int)(zoom + 0.5));
+    }
+    if (state >= 3) d->zoom_gesture_base = 0;
+}
+
+static void zoom_slider_mouseDown(id self, SEL _cmd, id event) {
+    if (getL(event, "clickCount") == 2) {
+        set_page_zoom(PAGE_ZOOM_DEFAULT);
+        return;
+    }
+    struct objc_super sup = {self, objc_getClass("NSSlider")};
+    SUPER(void, id)(&sup, _cmd, event);
+}
+
+static void zoom_slider_scrollWheel(id self, SEL _cmd, id event) {
+    double delta = getD(event, "scrollingDeltaY");
+    if (delta != 0) set_page_zoom(page_zoom_next(g_page_zoom, delta > 0 ? 1 : -1));
 }
 
 static void ctrl_newWindowForTab(id self, SEL _cmd, id sender) {
@@ -4524,6 +4677,31 @@ static void app_showSample(id self, SEL _cmd, id sender) {
    changes are saved as {"action#tag": "modifiers:key"} (an empty key = none). */
 
 enum { K_SHIFT = 1 << 17, K_CTRL = 1 << 18, K_OPT = 1 << 19, K_CMD = 1 << 20, K_MODS = K_SHIFT | K_CTRL | K_OPT | K_CMD };
+
+static int zoom_wheel_event(id event) {
+    Doc *d = doc_for_window(send(event, "window"));
+    if (!d) return 0;
+    if ((getL(event, "modifierFlags") & K_MODS) != K_CMD) {
+        d->zoom_wheel = 0;
+        return 0;
+    }
+    CGPoint p = MSG(CGPoint)(event, S("locationInWindow"));
+    id hit = MSG(id, CGPoint)(send(d->split, "superview"), S("hitTest:"), p);
+    if (!hit || (!MSG(BOOL, id)(hit, S("isDescendantOf:"), d->editor_view) &&
+                 !MSG(BOOL, id)(hit, S("isDescendantOf:"), d->web))) return 0;
+    long phase = getL(event, "phase");
+    if (phase & (1 | 8 | 16)) d->zoom_wheel = 0; /* began, ended or cancelled */
+    if (getL(event, "momentumPhase")) return 1;
+    double delta = getD(event, "scrollingDeltaY");
+    if (getB(event, "hasPreciseScrollingDeltas")) {
+        d->zoom_wheel += delta;
+        if (d->zoom_wheel > -40 && d->zoom_wheel < 40) return 1;
+        delta = d->zoom_wheel;
+        d->zoom_wheel = 0;
+    }
+    if (delta != 0) set_page_zoom(page_zoom_next(g_page_zoom, delta > 0 ? 1 : -1));
+    return 1;
+}
 
 typedef struct {
     char id[96];
@@ -5369,7 +5547,7 @@ static BOOL app_validateMenuItem(id self, SEL _cmd, id item) {
 }
 
 #ifdef MD_SELFTEST
-#include "../tests/selftest.inc"
+#include "tests/selftest.inc"
 #endif
 
 static void app_didFinishLaunching(id self, SEL _cmd, id note) {
@@ -5507,9 +5685,14 @@ static void build_menus(void) {
     menu_item(view, T("显示侧边栏"), "toggleOutline:", "s", CMD | CTRL, 0);
     menu_item(view, T("同步滚动"), "toggleSync:", "y", CMD | OPT, 0);
     sep(view);
-    menu_item(view, T("放大"), "fontBigger:", "=", 0, 0);
-    menu_item(view, T("缩小"), "fontSmaller:", "-", 0, 0);
-    menu_item(view, T("实际大小"), "fontReset:", "0", 0, 0);
+    id text_size = submenu(view, T("文字大小"));
+    menu_item(text_size, T("放大"), "fontBigger:", "=", 0, 0);
+    menu_item(text_size, T("缩小"), "fontSmaller:", "-", 0, 0);
+    menu_item(text_size, T("实际大小"), "fontReset:", "0", 0, 0);
+    id page_zoom = submenu(view, T("页面缩放"));
+    menu_item(page_zoom, T("放大页面"), "pageZoomStep:", "=", CMD | CTRL, 1);
+    menu_item(page_zoom, T("缩小页面"), "pageZoomStep:", "-", CMD | CTRL, -1);
+    menu_item(page_zoom, T("重置页面缩放"), "pageZoomStep:", "0", CMD | CTRL, 0);
     sep(view);
     menu_item(view, T("显示工具栏"), "toggleToolbarShown:", "t", CMD | OPT | SHIFT, 0);
     menu_item(view, T("进入全屏幕"), "toggleFullScreen:", "f", CMD | CTRL, 0);
@@ -5615,6 +5798,13 @@ static void register_classes(void) {
     add_method(ctrl, "fontBigger:", ctrl_fontBigger, "v@:@");
     add_method(ctrl, "fontSmaller:", ctrl_fontSmaller, "v@:@");
     add_method(ctrl, "fontReset:", ctrl_fontReset, "v@:@");
+    add_method(ctrl, "pageZoomStep:", ctrl_pageZoomStep, "v@:@");
+    add_method(ctrl, "pageZoomIncrement:", ctrl_pageZoomIncrement, "v@:@");
+    add_method(ctrl, "pageZoomSlider:", ctrl_pageZoomSlider, "v@:@");
+    add_method(ctrl, "pageZoomSet:", ctrl_pageZoomSet, "v@:@");
+    add_method(ctrl, "pageZoomCustom:", ctrl_pageZoomCustom, "v@:@");
+    add_method(ctrl, "pageZoomPresets:", ctrl_pageZoomPresets, "v@:@");
+    add_method(ctrl, "pageZoomGesture:", ctrl_pageZoomGesture, "v@:@");
     add_method(ctrl, "newWindowForTab:", ctrl_newWindowForTab, "v@:@");
     add_method(ctrl, "outlineView:numberOfChildrenOfItem:", ctrl_treeCount, "q@:@@");
     add_method(ctrl, "outlineView:child:ofItem:", ctrl_treeChild, "@@:@q@");
@@ -5642,6 +5832,11 @@ static void register_classes(void) {
     add_method(tv, "concludeDragOperation:", tv_concludeDrag, "v@:@");
     add_method(tv, "paste:", tv_paste, "v@:@");
     objc_registerClassPair(tv);
+
+    Class slider = objc_allocateClassPair(objc_getClass("NSSlider"), "MDZoomSlider", 0);
+    add_method(slider, "mouseDown:", zoom_slider_mouseDown, "v@:@");
+    add_method(slider, "scrollWheel:", zoom_slider_scrollWheel, "v@:@");
+    objc_registerClassPair(slider);
 
     g_table_super = objc_getClass("NSTableView");
     Class ot = objc_allocateClassPair(g_table_super, "MDOutlineTable", 0);
@@ -5723,6 +5918,9 @@ int main(int argc, char **argv) {
     send1(NSApp, "setDelegate:", g_app_delegate);
     build_menus();
     shortcuts_init();
+    id (^wheel_monitor)(id) = ^id(id event) { return zoom_wheel_event(event) ? nil : event; };
+    MSG(id, unsigned long long, void *)(C("NSEvent"), S("addLocalMonitorForEventsMatchingMask:handler:"),
+                                        1ULL << 22, (void *)wheel_monitor); /* NSScrollWheelMask */
     send(NSApp, "run");
     objc_autoreleasePoolPop(pool);
     return 0;

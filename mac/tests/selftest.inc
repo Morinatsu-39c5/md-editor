@@ -1704,6 +1704,23 @@ static void st_math_tests(Doc *d, void (^next)(void)) {
     });
 }
 
+static void st_page_zoom(Doc *d) {
+    double font = g_fp[PF_EDITOR].size;
+    sendD(d->zoom_slider, "setDoubleValue:", page_zoom_slider_position(150));
+    MSG(BOOL, SEL, id)(d->zoom_slider, S("sendAction:to:"), S("pageZoomSlider:"), d->ctrl);
+    ST_CHECK(g_page_zoom == 150 && getD(d->editor_view, "magnification") == 1.5 && getD(d->web, "pageZoom") == 1.5,
+             "the page zoom slider scales both panes to 150%%");
+    ST_CHECK(g_fp[PF_EDITOR].size == font && MSG(long, id)(defaults(), S("integerForKey:"), NSS("PageZoom")) == 150,
+             "the page zoom is saved independently of the editor font");
+    int index = cmd_index("pageZoomStep:", 0);
+    ST_CHECK(index >= 0, "page zoom reset is listed in the menu");
+    if (index >= 0)
+        MSG(BOOL, SEL, id, id)(NSApp, S("sendAction:to:from:"), S("pageZoomStep:"), d->ctrl, g_cmds[index].item);
+    ST_CHECK(getD(d->editor_view, "magnification") == 1.0 && getD(d->web, "pageZoom") == 1.0,
+             "reset restores both panes to 100%%");
+    set_page_zoom(PAGE_ZOOM_DEFAULT);
+}
+
 static void st_run(void) {
     const char *dir = getenv("MD_SELFTEST_DIR");
     const char *doc = getenv("MD_SELFTEST_DOC");
@@ -1722,6 +1739,7 @@ static void st_run(void) {
     }
     g_theme = THEME_SYSTEM, g_transparency = 0, g_bg_color[0] = g_accent[0] = 0;
     apply_settings();
+    set_page_zoom(PAGE_ZOOM_DEFAULT);
     ST_CHECK(!strcmp(UTF8(send(MSG(id, long)(send(NSApp, "mainMenu"), S("itemAtIndex:"), 1), "title")), "文件"),
              "menus switch live from the launch language (%s) to 简体中文", i18n_code(launch_lang));
 
@@ -1735,6 +1753,7 @@ static void st_run(void) {
 
     st_after(2.5, ^{
         ST_CHECK(d->loaded, "preview page loaded");
+        st_page_zoom(d);
         st_snapshot_window(d, "1-split.png");
         st_js(d, "[document.querySelectorAll('#content h2').length, document.querySelectorAll('.markdown-alert').length,"
                  " document.querySelectorAll('.tok-kw').length, document.querySelectorAll('table').length,"

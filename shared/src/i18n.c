@@ -259,6 +259,14 @@ static const Tr TABLE[] = {
     {{"要将“%s”移到回收站吗？", "要將「%s」移到資源回收筒嗎？", "“%s”をごみ箱に移動しますか？", "Move “%s” to the Recycle Bin?"}},
     {{"之后可以在回收站中找回。", "之後可以在資源回收筒中找回。", "あとでごみ箱から元に戻せます。", "You can restore it from the Recycle Bin later."}},
     {{"无法移到回收站。", "無法移到資源回收筒。", "ごみ箱に移動できませんでした。", "Couldn’t move it to the Recycle Bin."}},
+    /* Page zoom */
+    {{"文字大小", "文字大小", "文字サイズ", "Text Size"}},
+    {{"页面缩放", "頁面縮放", "ページの拡大／縮小", "Page Zoom"}},
+    {{"放大页面", "放大頁面", "ページを拡大", "Zoom Page In"}},
+    {{"缩小页面", "縮小頁面", "ページを縮小", "Zoom Page Out"}},
+    {{"重置页面缩放", "重設頁面縮放", "ページの倍率をリセット", "Reset Page Zoom"}},
+    {{"自定义…", "自訂…", "カスタム…", "Custom…"}},
+    {{"输入 25 到 500 之间的百分比。", "輸入 25 到 500 之間的百分比。", "25 から 500 までのパーセントを入力してください。", "Enter a percentage from 25 to 500."}},
 };
 
 enum { NTABLE = (int)(sizeof TABLE / sizeof *TABLE) };
