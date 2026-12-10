@@ -251,25 +251,41 @@ static char *strip_tags(const char *h, size_t n) {
     return buf_detach(&b);
 }
 
-static unsigned utf8_decode(const unsigned char *p, int *len) {
-    if (p[0] < 0x80) { *len = 1; return p[0]; }
-    if ((p[0] & 0xE0) == 0xC0 && p[1]) { *len = 2; return ((p[0] & 0x1Fu) << 6) | (p[1] & 0x3Fu); }
-    if ((p[0] & 0xF0) == 0xE0 && p[1] && p[2]) {
-        *len = 3;
-        return ((p[0] & 0x0Fu) << 12) | ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu);
-    }
-    if ((p[0] & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) {
-        *len = 4;
-        return ((p[0] & 0x07u) << 18) | ((p[1] & 0x3Fu) << 12) | ((p[2] & 0x3Fu) << 6) | (p[3] & 0x3Fu);
-    }
+static unsigned utf8_decode(const unsigned char *p, int available, int *len) {
+    unsigned cp = p[0];
     *len = 1;
-    return p[0];
+    if (cp < 0xC2 || cp > 0xF4) return cp;
+    int width = cp < 0xE0 ? 2 : cp < 0xF0 ? 3 : 4;
+    if (width > available) return cp;
+    cp &= 0x7Fu >> width;
+    for (int i = 1; i < width; i++) {
+        if ((p[i] & 0xC0) != 0x80) return p[0];
+        cp = (cp << 6) | (p[i] & 0x3Fu);
+    }
+    *len = width;
+    return cp;
 }
 
 static int is_cjk_punct(unsigned cp) {
     return (cp >= 0x3000 && cp <= 0x303F) || (cp >= 0xFF01 && cp <= 0xFF0F) ||
            (cp >= 0xFF1A && cp <= 0xFF20) || (cp >= 0xFF3B && cp <= 0xFF40) ||
            (cp >= 0xFF5B && cp <= 0xFF65) || (cp >= 0x2010 && cp <= 0x205E);
+}
+
+static int is_inline_space(unsigned cp) {
+    return (cp < 0x80 && is_wsc((int)cp)) || cp == 0xA0 || cp == 0x1680 ||
+           (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 ||
+           cp == 0x202F || cp == 0x205F || cp == 0x3000;
+}
+
+static int is_inline_punct(unsigned cp) {
+    return (cp < 0x80 && is_punct((int)cp)) || (cp != 0x3000 && is_cjk_punct(cp));
+}
+
+static int is_cjk_text(unsigned cp) {
+    return (cp >= 0x3041 && cp <= 0x30FA) || (cp >= 0x3400 && cp <= 0x9FFF) ||
+           (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+           (cp >= 0x20000 && cp <= 0x323AF);
 }
 
 static int slug_used(Parser *P, const char *s) {
@@ -283,9 +299,10 @@ static char *make_slug(Parser *P, const char *plain) {
     Buf b;
     buf_init(&b);
     const unsigned char *p = (const unsigned char *)plain;
-    while (*p) {
+    int remaining = (int)strlen(plain);
+    while (remaining > 0) {
         int n;
-        unsigned cp = utf8_decode(p, &n);
+        unsigned cp = utf8_decode(p, remaining, &n);
         if (cp >= 0x80) {
             if (!is_cjk_punct(cp)) buf_put(&b, (const char *)p, (size_t)n);
         } else if (isalnum((int)cp) || cp == '_' || cp == '-') {
@@ -294,6 +311,7 @@ static char *make_slug(Parser *P, const char *plain) {
             buf_putc(&b, '-');
         }
         p += n;
+        remaining -= n;
     }
     if (b.len == 0) buf_puts(&b, "section");
     char *base = buf_detach(&b);
@@ -1506,10 +1524,17 @@ static void inline_render(Parser *P, const char *s, int len, Buf *out, int no_li
                 i += r;
                 continue;
             }
-            int prev = i > 0 ? (unsigned char)s[i - 1] : 0;
-            int next = i + r < len ? (unsigned char)s[i + r] : 0;
-            int lf = !is_wsc(next) && (!is_punct(next) || is_wsc(prev) || is_punct(prev));
-            int rf = !is_wsc(prev) && (!is_punct(prev) || is_wsc(next) || is_punct(next));
+            const unsigned char *bytes = (const unsigned char *)s;
+            int start = i - 1, width;
+            while (start > 0 && i - start < 4 && (bytes[start] & 0xC0) == 0x80) start--;
+            unsigned prev = i > 0 ? utf8_decode(bytes + start, i - start, &width) : 0;
+            unsigned next = i + r < len ? utf8_decode(bytes + i + r, len - i - r, &width) : 0;
+            int prev_punct = is_inline_punct(prev), next_punct = is_inline_punct(next);
+            /* CJK prose can use emphasis around quotes without spaces on either side. */
+            int lf = !is_inline_space(next) &&
+                     (!next_punct || is_inline_space(prev) || prev_punct || is_cjk_text(prev));
+            int rf = !is_inline_space(prev) &&
+                     (!prev_punct || is_inline_space(next) || next_punct || is_cjk_text(next));
             GROW(ns.v, ns.n, ns.cap);
             INode *d = &ns.v[ns.n++];
             memset(d, 0, sizeof *d);
@@ -1517,8 +1542,8 @@ static void inline_render(Parser *P, const char *s, int len, Buf *out, int no_li
             d->ch = (char)c;
             d->count = d->orig = r;
             if (c == '_') {
-                d->can_open = lf && (!rf || is_punct(prev));
-                d->can_close = rf && (!lf || is_punct(next));
+                d->can_open = lf && (!rf || prev_punct);
+                d->can_close = rf && (!lf || next_punct);
             } else {
                 d->can_open = lf;
                 d->can_close = rf;

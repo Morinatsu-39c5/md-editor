@@ -246,6 +246,8 @@ static const Tr TABLE[] = {
       "変更はすぐに反映されます。ファイルダイアログなどシステムが表示する文字は、次回 App を開いたときに切り替わります。",
       "Changes apply right away. Text provided by macOS, such as file dialogs, switches the next time you open the app."}},
     /* iPad */
+    {{"浅色模式文字颜色", "淺色模式文字顏色", "ライトモードの文字色", "Light Mode Text Color"}},
+    {{"深色模式文字颜色", "深色模式文字顏色", "ダークモードの文字色", "Dark Mode Text Color"}},
     {{"没有标题", "沒有標題", "見出しがありません", "No Headings"}},
     {{"显示大纲", "顯示大綱", "アウトラインを表示", "Show Outline"}},
     {{"隐藏大纲", "隱藏大綱", "アウトラインを非表示", "Hide Outline"}},

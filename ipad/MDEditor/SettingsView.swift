@@ -18,8 +18,13 @@ struct SettingsView: View {
                     Section(title(part)) {
                         fontRow(part)
                         sizeRow(part)
-                        colorRow(L("颜色"), hex: settings.fonts[part.rawValue].color, standard: defaultColor(part)) {
-                            settings.setColor(part, $0)
+                        ForEach(TextAppearance.allCases, id: \.self) { appearance in
+                            let label = L(appearance == .light ? "浅色模式文字颜色" : "深色模式文字颜色")
+                            let traits = UITraitCollection(userInterfaceStyle: appearance.interfaceStyle)
+                            colorRow(label, hex: settings.fonts[part.rawValue][colorFor: appearance],
+                                     standard: defaultColor(part).resolvedColor(with: traits)) {
+                                settings.setColor(part, appearance: appearance, $0)
+                            }
                         }
                     }
                 }

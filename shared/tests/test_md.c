@@ -28,6 +28,13 @@ static const Case cases[] = {
     {"nested emphasis", "**bold *it* bold**", "<p><strong>bold <em>it</em> bold</strong></p>\n"},
     {"unmatched", "*a **b", "<p>*a **b</p>\n"},
     {"cjk emphasis", "这是**“引用”**测试", "<p>这是<strong>“引用”</strong>测试</p>\n"},
+    {"cjk strong before full-width punctuation",
+     "1. **木材称重系统 (lumber weighing system)**：在木堆下放称重传感器。\n"
+     "2. 和 **接地板 (ground plate)**，接**传感器盒 (sensor box)**。",
+     "<ol>\n<li><strong>木材称重系统 (lumber weighing system)</strong>：在木堆下放称重传感器。</li>\n"
+     "<li>和 <strong>接地板 (ground plate)</strong>，接<strong>传感器盒 (sensor box)</strong>。</li>\n</ol>\n"},
+    {"cjk quotes and spaces", "一个　**\"盒子\"**。讨论：__答案__，再写　*　原文　*。",
+     "<p>一个　<strong>&quot;盒子&quot;</strong>。讨论：<strong>答案</strong>，再写　*　原文　*。</p>\n"},
     {"strike mark", "~~x~~ ==y== ~z~", "<p><del>x</del> <mark>y</mark> ~z~</p>\n"},
     {"code span", "`a` `` b`c `` `  `", "<p><code>a</code> <code>b`c</code> <code>  </code></p>\n"},
     {"code no emphasis", "`*x*`", "<p><code>*x*</code></p>\n"},

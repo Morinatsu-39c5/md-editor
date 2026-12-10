@@ -4,6 +4,7 @@ import SwiftUI
 
 struct OutlineView: View {
     let sync: SyncController
+    private static let selectionAnchor = UnitPoint(x: 0.5, y: 0.618)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -29,8 +30,18 @@ struct OutlineView: View {
                         .padding(.horizontal, 8)
                         .padding(.bottom, 12)
                     }
-                    .onChange(of: sync.activeHeading) { _, i in
-                        if i >= 0 { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(i) } }
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                        // Wait for the new sidebar to have a viewport before restoring its selection.
+                        guard height > 0, sync.headings.indices.contains(sync.activeHeading) else { return }
+                        withAnimation(nil) {
+                            proxy.scrollTo(sync.activeHeading, anchor: Self.selectionAnchor)
+                        }
+                    }
+                    .onChange(of: sync.activeHeading) { _, current in
+                        guard sync.headings.indices.contains(current) else { return }
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            proxy.scrollTo(current, anchor: Self.selectionAnchor)
+                        }
                     }
                 }
             }
@@ -57,6 +68,7 @@ struct OutlineView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
         .id(i)
     }
 }

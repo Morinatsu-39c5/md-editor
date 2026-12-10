@@ -18,10 +18,35 @@ enum TextPart: Int, CaseIterable {
     case editor, body, heading, code
 }
 
+enum TextAppearance: String, CaseIterable {
+    case light, dark
+
+    var interfaceStyle: UIUserInterfaceStyle { self == .dark ? .dark : .light }
+}
+
 struct FontPref: Equatable {
     var family = "" // "" = the default font
     var size: Double // pt; for headings a percentage of the default sizes
-    var color = ""  // "#rrggbb", "" = default
+    private var lightColor = "" // "#rrggbb", "" = default
+    private var darkColor = ""
+
+    init(size: Double) { self.size = size }
+
+    subscript(colorFor appearance: TextAppearance) -> String {
+        get { appearance == .dark ? darkColor : lightColor }
+        set {
+            if appearance == .dark { darkColor = newValue }
+            else { lightColor = newValue }
+        }
+    }
+
+    func foreground(fallback: UIColor) -> UIColor {
+        let light = UIColor(hex: lightColor) ?? fallback
+        let dark = UIColor(hex: darkColor) ?? fallback
+        return UIColor { traits in
+            (traits.userInterfaceStyle == .dark ? dark : light).resolvedColor(with: traits)
+        }
+    }
 }
 
 enum Theme: Int, CaseIterable {
@@ -108,7 +133,10 @@ final class AppSettings {
         for (k, keys) in Self.fontKeys.enumerated() {
             fonts[k].family = ud.string(forKey: keys.0) ?? ""
             if ud.object(forKey: keys.1) != nil { fonts[k].size = ud.double(forKey: keys.1) }
-            fonts[k].color = ud.string(forKey: keys.2) ?? ""
+            let legacyColor = ud.string(forKey: keys.2) ?? ""
+            for appearance in TextAppearance.allCases {
+                fonts[k][colorFor: appearance] = ud.string(forKey: keys.2 + "." + appearance.rawValue) ?? legacyColor
+            }
         }
         theme = Theme(rawValue: ud.integer(forKey: "Theme")) ?? .system
         background = ud.string(forKey: "BackgroundColor") ?? ""
@@ -126,7 +154,9 @@ final class AppSettings {
 
     func setFamily(_ part: TextPart, _ family: String) { change { $0.fonts[part.rawValue].family = family } }
     func setSize(_ part: TextPart, _ size: Double) { change { $0.fonts[part.rawValue].size = size } }
-    func setColor(_ part: TextPart, _ hex: String) { change { $0.fonts[part.rawValue].color = hex } }
+    func setColor(_ part: TextPart, appearance: TextAppearance, _ hex: String) {
+        change { $0.fonts[part.rawValue][colorFor: appearance] = hex }
+    }
     func setTheme(_ t: Theme) { change { $0.theme = t } }
     func setBackground(_ hex: String) { change { $0.background = hex } }
     func setAccent(_ hex: String) { change { $0.accent = hex } }
@@ -198,7 +228,9 @@ final class AppSettings {
         for (k, keys) in Self.fontKeys.enumerated() {
             ud.set(fonts[k].family, forKey: keys.0)
             ud.set(fonts[k].size, forKey: keys.1)
-            ud.set(fonts[k].color, forKey: keys.2)
+            for appearance in TextAppearance.allCases {
+                ud.set(fonts[k][colorFor: appearance], forKey: keys.2 + "." + appearance.rawValue)
+            }
         }
         ud.set(theme.rawValue, forKey: "Theme")
         ud.set(background, forKey: "BackgroundColor")
@@ -251,16 +283,24 @@ final class AppSettings {
         css += "--heading-font:\(family(head.family))\(family(body.family))\(bodyStack);"
         css += "--code-font:\(family(code.family))\"SF Mono\", ui-monospace, Menlo, Consolas, monospace;"
         css += "--body-size:\(num(body.size))px;--code-size:\(num(code.size))px;--heading-scale:\(num(head.size / 100));"
-        if !body.color.isEmpty { css += "--fg:\(body.color);" }
-        if !head.color.isEmpty { css += "--heading:\(head.color);" }
-        if !code.color.isEmpty { css += "--code-fg:\(code.color);" }
         if !accent.isEmpty { css += "--link:\(accent);" }
         if let c = UIColor(hex: background) {
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             c.getRed(&r, green: &g, blue: &b, alpha: &a)
             css += "--bg:\(background);--bg-rgb:\(Int(r * 255)), \(Int(g * 255)), \(Int(b * 255));"
         }
-        return css + "}"
+        css += "}"
+        for appearance in TextAppearance.allCases {
+            var colors = ""
+            for (property, font) in [("--fg", body), ("--heading", head), ("--code-fg", code)] {
+                let hex = font[colorFor: appearance]
+                if UIColor(hex: hex) != nil { colors += "\(property):\(hex);" }
+            }
+            if !colors.isEmpty {
+                css += "@media (prefers-color-scheme: \(appearance.rawValue)){:root{\(colors)}}"
+            }
+        }
+        return css
     }
 }
 
@@ -305,18 +345,18 @@ struct EditorStyles {
         let font = Self.font(ed.family, fs, bold: false), bold = Self.font(ed.family, fs, bold: true)
         let ps = NSMutableParagraphStyle()
         ps.lineSpacing = fs * 0.3
-        base = [.font: font, .foregroundColor: UIColor(hex: ed.color) ?? .label, .paragraphStyle: ps]
+        base = [.font: font, .foregroundColor: ed.foreground(fallback: .label), .paragraphStyle: ps]
 
         let link = s.accentUIColor ?? .systemBlue
         var k = [[NSAttributedString.Key: Any]](repeating: [:], count: Int(HL_COUNT.rawValue))
         func set(_ kind: HlKind, _ attrs: [NSAttributedString.Key: Any]) { k[Int(kind.rawValue)] = attrs }
-        set(HL_HEADING, [.font: bold, .foregroundColor: UIColor(hex: s.fonts[TextPart.heading.rawValue].color) ?? link])
+        set(HL_HEADING, [.font: bold, .foregroundColor: s.fonts[TextPart.heading.rawValue].foreground(fallback: link)])
         set(HL_STRONG, [.font: bold])
         set(HL_EMPH, [.obliqueness: 0.18])
         set(HL_STRIKE, [.strikethroughStyle: NSUnderlineStyle.single.rawValue, .foregroundColor: UIColor.secondaryLabel])
-        set(HL_CODE, [.foregroundColor: UIColor(hex: code.color) ?? .systemPink])
+        set(HL_CODE, [.foregroundColor: code.foreground(fallback: .systemPink)])
         set(HL_CODEBLOCK, [.font: Self.font(code.family, CGFloat(code.size), bold: false),
-                           .foregroundColor: UIColor(hex: code.color) ?? .systemTeal])
+                           .foregroundColor: code.foreground(fallback: .systemTeal)])
         set(HL_LINK, [.foregroundColor: link])
         set(HL_URL, [.foregroundColor: UIColor.secondaryLabel, .underlineStyle: NSUnderlineStyle.single.rawValue])
         set(HL_QUOTE, [.foregroundColor: UIColor.secondaryLabel])
