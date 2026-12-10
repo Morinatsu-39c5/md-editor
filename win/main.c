@@ -1,7 +1,9 @@
 /* main.c — MD Editor for Windows: windows, layout, menus, shortcuts, settings,
  * theming, and the small custom widgets (flat buttons, prompt dialogs). */
 #include "app.h"
+#include "resource.h"
 
+#include <commdlg.h>
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -10,7 +12,7 @@
 #include <uxtheme.h>
 #include <windowsx.h>
 
-Settings S = {THEME_SYSTEM, -1, 1, MODE_SPLIT, 1, 1, 14, 16, 14, 240, 100, 0};
+Settings S;
 Palette P;
 Doc *g_docs;
 HINSTANCE g_inst;
@@ -39,6 +41,11 @@ static DWORD reg_get(const wchar_t *name, DWORD def) {
 
 static void reg_set(HKEY k, const wchar_t *name, DWORD v) { RegSetValueExW(k, name, 0, REG_DWORD, (const BYTE *)&v, sizeof v); }
 
+static const wchar_t *const color_keys[2][TEXT_PARTS] = {
+    {L"EditorColor.light", L"PreviewColor.light", L"HeadingColor.light", L"CodeColor.light"},
+    {L"EditorColor.dark", L"PreviewColor.dark", L"HeadingColor.dark", L"CodeColor.dark"},
+};
+
 /* recent documents and folders, most recent first */
 typedef struct {
     wchar_t *path;
@@ -60,6 +67,11 @@ static void load_settings(void) {
     S.side_w = (int)reg_get(L"SidebarWidth", 240);
     DWORD zoom = reg_get(L"PageZoom", PAGE_ZOOM_DEFAULT);
     S.page_zoom = zoom >= PAGE_ZOOM_MIN && zoom <= PAGE_ZOOM_MAX ? (int)zoom : PAGE_ZOOM_DEFAULT;
+    for (int dark = 0; dark < 2; dark++)
+        for (int part = 0; part < TEXT_PARTS; part++) {
+            DWORD value = reg_get(color_keys[dark][part], CLR_INVALID);
+            S.text_colors[dark][part] = value <= 0xFFFFFF ? value : CLR_INVALID;
+        }
     if (S.mode < 0 || S.mode > 2) S.mode = MODE_SPLIT;
     if (S.theme < 0 || S.theme > 2) S.theme = THEME_SYSTEM;
     if (S.lang_pref >= LANG_COUNT) S.lang_pref = -1;
@@ -96,6 +108,9 @@ void save_settings(void) {
     reg_set(k, L"CodeSize", (DWORD)S.code_size);
     reg_set(k, L"SidebarWidth", (DWORD)S.side_w);
     reg_set(k, L"PageZoom", (DWORD)S.page_zoom);
+    for (int dark = 0; dark < 2; dark++)
+        for (int part = 0; part < TEXT_PARTS; part++)
+            reg_set(k, color_keys[dark][part], S.text_colors[dark][part]);
     size_t n = 1;
     for (int i = 0; i < g_nrecent; i++) n += wcslen(g_recent[i].path) + 3;
     wchar_t *buf = calloc(n + 1, sizeof *buf), *p = buf;
@@ -171,6 +186,22 @@ static void init_dark_api(void) {
     pFlushMenuThemes = (FlushMenuThemesFn)(void *)GetProcAddress(ux, MAKEINTRESOURCEA(136));
 }
 
+static const COLORREF default_text_colors[2][TEXT_PARTS] = {
+    {RGB(31, 35, 40), RGB(31, 35, 40), RGB(9, 105, 218), RGB(17, 125, 115)},
+    {RGB(230, 230, 230), RGB(240, 246, 252), RGB(68, 147, 248), RGB(78, 201, 176)},
+};
+
+static void build_text_palette(void) {
+    const COLORREF *custom = S.text_colors[S.dark], *defaults = default_text_colors[S.dark];
+    P.editor_fg = custom[TEXT_EDITOR] == CLR_INVALID ? defaults[TEXT_EDITOR] : custom[TEXT_EDITOR];
+    P.k[HL_LINK] = defaults[TEXT_HEADING];
+    P.k[HL_HEADING] = custom[TEXT_HEADING] == CLR_INVALID ? defaults[TEXT_HEADING] : custom[TEXT_HEADING];
+    P.k[HL_CODEBLOCK] = custom[TEXT_CODE] == CLR_INVALID ? defaults[TEXT_CODE] : custom[TEXT_CODE];
+    COLORREF inline_code = S.dark ? RGB(255, 123, 170) : RGB(196, 26, 107);
+    P.k[HL_CODE] = custom[TEXT_CODE] == CLR_INVALID ? inline_code : custom[TEXT_CODE];
+    P.k[HL_STRONG] = P.k[HL_EMPH] = P.editor_fg;
+}
+
 /* dark scrollbars and the like for a child control */
 void theme_control(HWND h) {
     if (pAllowDarkModeForWindow) pAllowDarkModeForWindow(h, S.dark);
@@ -184,7 +215,7 @@ static void build_palette(void) {
     P.accent = system_accent(dark);
     if (dark) {
         P.bg = RGB(30, 30, 30);
-        P.fg = RGB(230, 230, 230);
+        P.fg = default_text_colors[dark][TEXT_EDITOR];
         P.muted = RGB(155, 160, 168);
         P.faint = RGB(110, 118, 129);
         P.border = RGB(58, 58, 58);
@@ -196,15 +227,12 @@ static void build_palette(void) {
         P.field_bg = RGB(24, 24, 24);
         P.red = RGB(248, 81, 73);
         P.find_hl = RGB(97, 80, 25);
-        P.k[HL_HEADING] = P.k[HL_LINK] = RGB(68, 147, 248);
-        P.k[HL_CODE] = RGB(255, 123, 170);
-        P.k[HL_CODEBLOCK] = RGB(78, 201, 176);
         P.k[HL_LIST] = RGB(240, 163, 94);
         P.k[HL_HTML] = RGB(199, 146, 234);
         P.k[HL_MATH] = RGB(157, 156, 255);
     } else {
         P.bg = RGB(255, 255, 255);
-        P.fg = RGB(31, 35, 40);
+        P.fg = default_text_colors[dark][TEXT_EDITOR];
         P.muted = RGB(89, 99, 110);
         P.faint = RGB(150, 157, 166);
         P.border = RGB(224, 224, 224);
@@ -216,15 +244,12 @@ static void build_palette(void) {
         P.field_bg = RGB(255, 255, 255);
         P.red = RGB(209, 36, 47);
         P.find_hl = RGB(255, 233, 130);
-        P.k[HL_HEADING] = P.k[HL_LINK] = RGB(9, 105, 218);
-        P.k[HL_CODE] = RGB(196, 26, 107);
-        P.k[HL_CODEBLOCK] = RGB(17, 125, 115);
         P.k[HL_LIST] = RGB(188, 76, 0);
         P.k[HL_HTML] = RGB(130, 80, 223);
         P.k[HL_MATH] = RGB(75, 73, 201);
     }
+    build_text_palette();
     P.sel = mix(P.side_bg, P.accent, dark ? 0.35 : 0.18);
-    P.k[HL_STRONG] = P.k[HL_EMPH] = P.fg;
     P.k[HL_STRIKE] = P.k[HL_URL] = P.k[HL_QUOTE] = P.muted;
     P.k[HL_HR] = P.k[HL_TABLE] = P.k[HL_MARKER] = P.faint;
     if (g_br_bg) DeleteObject(g_br_bg), DeleteObject(g_br_side), DeleteObject(g_br_bar), DeleteObject(g_br_field);
@@ -562,6 +587,7 @@ static HMENU build_menu(HMENU *recent) {
     item(page, CMD_PAGE_ZOOM_IN, T("放大"));
     item(page, CMD_PAGE_ZOOM_OUT, T("缩小"));
     item(page, CMD_PAGE_ZOOM_RESET, T("实际大小"));
+    item(view, CMD_TEXT_COLORS, T("文字颜色…"));
     sep(view);
     item(view, CMD_TOOLBAR, T("显示工具栏"));
     item(view, CMD_FULLSCREEN, T("进入全屏幕"));
@@ -1184,7 +1210,9 @@ void layout(Doc *d) {
             ShowWindow(d->tree, SW_HIDE);
         }
         d->r_outline = (RECT){0, sy, sw, bottom};
+        int was_shown = (GetWindowLongW(d->outline, GWL_STYLE) & WS_VISIBLE) != 0;
         SetWindowPos(d->outline, NULL, 0, sy + hh, sw, bottom - sy - hh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (!was_shown) outline_anchor(d);
     } else {
         for (int i = 0; i < 3; i++) ShowWindow(d->files_btn[i], SW_HIDE);
         ShowWindow(d->tree, SW_HIDE);
@@ -1470,7 +1498,7 @@ static void toggle_fullscreen(Doc *d) {
     }
 }
 
-static void apply_sizes(void) {
+static void apply_text_settings(void) {
     save_settings();
     for (Doc *d = g_docs; d; d = d->next) {
         editor_style(d);
@@ -1488,6 +1516,72 @@ static void apply_sizes(void) {
             buf_free(&s);
         }
     }
+}
+
+static void set_dialog_text(HWND dialog, int id, const char *label) {
+    wchar_t *text = wide(label);
+    SetWindowTextW(id ? GetDlgItem(dialog, id) : dialog, text);
+    free(text);
+}
+
+static void refresh_text_colors(HWND dialog) {
+    int dark = IsDlgButtonChecked(dialog, IDC_COLOR_DARK) == BST_CHECKED;
+    for (int part = 0; part < TEXT_PARTS; part++) {
+        COLORREF color = S.text_colors[dark][part];
+        char hex[8];
+        snprintf(hex, sizeof hex, "#%02x%02x%02x",
+                 (unsigned)GetRValue(color), (unsigned)GetGValue(color), (unsigned)GetBValue(color));
+        set_dialog_text(dialog, IDC_COLOR_PICK + part, color == CLR_INVALID ? T("默认") : hex);
+        EnableWindow(GetDlgItem(dialog, IDC_COLOR_RESET + part), color != CLR_INVALID);
+    }
+}
+
+static INT_PTR CALLBACK text_colors_proc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_INITDIALOG) {
+        static const char *const parts[TEXT_PARTS] = {N_("编辑器"), N_("预览正文"), N_("标题"), N_("代码块")};
+        set_dialog_text(dialog, 0, T("文字颜色"));
+        set_dialog_text(dialog, IDC_COLOR_LIGHT, T("浅色"));
+        set_dialog_text(dialog, IDC_COLOR_DARK, T("深色"));
+        set_dialog_text(dialog, IDOK, T("完成"));
+        for (int part = 0; part < TEXT_PARTS; part++) {
+            set_dialog_text(dialog, IDC_COLOR_LABEL + part, T(parts[part]));
+            set_dialog_text(dialog, IDC_COLOR_RESET + part, T("使用默认颜色"));
+        }
+        CheckRadioButton(dialog, IDC_COLOR_LIGHT, IDC_COLOR_DARK, S.dark ? IDC_COLOR_DARK : IDC_COLOR_LIGHT);
+        refresh_text_colors(dialog);
+        return TRUE;
+    }
+    if (msg != WM_COMMAND) return FALSE;
+    int id = LOWORD(wp);
+    if (id == IDOK || id == IDCANCEL) {
+        EndDialog(dialog, id);
+        return TRUE;
+    }
+    if (id == IDC_COLOR_LIGHT || id == IDC_COLOR_DARK) {
+        refresh_text_colors(dialog);
+        return TRUE;
+    }
+    int dark = IsDlgButtonChecked(dialog, IDC_COLOR_DARK) == BST_CHECKED;
+    if (id >= IDC_COLOR_PICK && id < IDC_COLOR_PICK + TEXT_PARTS) {
+        static COLORREF custom_colors[16];
+        int part = id - IDC_COLOR_PICK;
+        COLORREF color = S.text_colors[dark][part];
+        CHOOSECOLORW picker = {sizeof picker};
+        picker.hwndOwner = dialog;
+        picker.rgbResult = color == CLR_INVALID ? default_text_colors[dark][part] : color;
+        picker.lpCustColors = custom_colors;
+        picker.Flags = CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR;
+        if (!ChooseColorW(&picker)) return TRUE;
+        S.text_colors[dark][part] = picker.rgbResult;
+    } else if (id >= IDC_COLOR_RESET && id < IDC_COLOR_RESET + TEXT_PARTS) {
+        S.text_colors[dark][id - IDC_COLOR_RESET] = CLR_INVALID;
+    } else {
+        return FALSE;
+    }
+    build_text_palette();
+    apply_text_settings();
+    refresh_text_colors(dialog);
+    return TRUE;
 }
 
 static void set_language(int pref) {
@@ -1633,15 +1727,18 @@ int command(Doc *d, int cmd) {
         int k = cmd == CMD_ZOOM_IN ? 1 : -1;
         if (S.editor_size + k < 8 || S.editor_size + k > 48) break;
         S.editor_size += k, S.body_size += k, S.code_size += k;
-        apply_sizes();
+        apply_text_settings();
         break;
     }
     case CMD_PAGE_ZOOM_IN: page_zoom_step(1); break;
     case CMD_PAGE_ZOOM_OUT: page_zoom_step(-1); break;
     case CMD_PAGE_ZOOM_RESET: page_zoom_step(0); break;
+    case CMD_TEXT_COLORS:
+        DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_TEXT_COLORS), d->hwnd, text_colors_proc, 0);
+        break;
     case CMD_ZOOM_RESET:
         S.editor_size = 14, S.body_size = 16, S.code_size = 14;
-        apply_sizes();
+        apply_text_settings();
         break;
     case CMD_TOOLBAR:
         S.toolbar = !S.toolbar;

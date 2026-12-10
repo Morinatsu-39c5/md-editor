@@ -23,6 +23,7 @@
 
 enum { MODE_EDITOR = 0, MODE_SPLIT = 1, MODE_PREVIEW = 2 };
 enum { THEME_SYSTEM, THEME_LIGHT, THEME_DARK };
+enum { TEXT_EDITOR, TEXT_BODY, TEXT_HEADING, TEXT_CODE, TEXT_PARTS };
 
 /* ---- commands (menu items, toolbar buttons, shortcuts) ---- */
 enum {
@@ -40,7 +41,7 @@ enum {
     CMD_LANG_SYSTEM, CMD_LANG_0, /* … CMD_LANG_0 + LANG_COUNT - 1 */
     CMD_SAMPLE = CMD_LANG_0 + 8, CMD_ABOUT, CMD_HEADING_MENU,
     CMD_FILES_NEW_FILE, CMD_FILES_NEW_FOLDER, CMD_FILES_COLLAPSE, CMD_FILES_RENAME, CMD_FILES_REVEAL, CMD_FILES_TRASH,
-    CMD_FIND_OPT_CASE, CMD_FIND_OPT_WORD, CMD_FIND_OPT_REGEX,
+    CMD_FIND_OPT_CASE, CMD_FIND_OPT_WORD, CMD_FIND_OPT_REGEX, CMD_TEXT_COLORS,
     CMD_RECENT_0 = 400, /* … */
     CMD_RECENT_END = CMD_RECENT_0 + 20,
 };
@@ -156,12 +157,14 @@ typedef struct {
     int side_w;
     int page_zoom; /* percent: scales everything in the editor and the preview */
     int dark; /* resolved */
+    COLORREF text_colors[2][TEXT_PARTS]; /* light, dark; CLR_INVALID uses the default */
 } Settings;
 
 typedef struct {
     COLORREF bg, fg, muted, faint, border, side_bg, side_fg, accent, sel, hover, press, bar_bg, field_bg, red;
     COLORREF k[HL_COUNT]; /* editor highlight colours */
     COLORREF find_hl;
+    COLORREF editor_fg;
 } Palette;
 
 extern Settings S;
@@ -274,6 +277,7 @@ wchar_t *save_dialog(Doc *d, const char *ext, int kind);
 void sidebar_create(Doc *d);
 void sidebar_style(Doc *d);
 void outline_reload(Doc *d);
+void outline_anchor(Doc *d);
 void rescan_folder(Doc *d);
 void reveal_current(Doc *d);
 void stop_watching(Doc *d);

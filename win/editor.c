@@ -239,7 +239,7 @@ void editor_style(Doc *d) {
     CHARFORMAT2W cf = {sizeof cf};
     cf.dwMask = CFM_FACE | CFM_SIZE | CFM_COLOR | CFM_BOLD | CFM_ITALIC | CFM_STRIKEOUT | CFM_UNDERLINE | CFM_CHARSET;
     cf.yHeight = S.editor_size * 15; /* px → twips */
-    cf.crTextColor = P.fg;
+    cf.crTextColor = P.editor_fg;
     cf.bCharSet = DEFAULT_CHARSET;
     wcscpy(cf.szFaceName, editor_face());
     suspend(d, 1);
@@ -400,7 +400,7 @@ void highlight(Doc *d, int full) {
             static BSTR face;
             if (!face) face = SysAllocString(editor_face());
             ITextFont_SetName(f, face); /* typing with an East Asian keyboard would switch fonts */
-            ITextFont_SetForeColor(f, (long)P.fg);
+            ITextFont_SetForeColor(f, (long)P.editor_fg);
             ITextFont_SetBold(f, tomFalse);
             ITextFont_SetItalic(f, tomFalse);
             ITextFont_SetStrikeThrough(f, tomFalse);
@@ -516,7 +516,18 @@ void style_css(Buf *b, int for_export) {
     buf_printf(b, "%s, system-ui, sans-serif;--code-font:", cjk);
     buf_printf(b, "\"Cascadia Mono\", Consolas, %s, monospace;--body-size:%dpx;--code-size:%dpx;--heading-scale:1;", cjk, S.body_size,
                S.code_size);
-    buf_printf(b, "--bg-alpha:1}");
+    buf_puts(b, "--bg-alpha:1}");
+    static const char *const props[TEXT_PARTS] = {NULL, "--fg", "--heading", "--code-fg"};
+    for (int dark = 0; dark < 2; dark++) {
+        buf_printf(b, "@media(prefers-color-scheme:%s){:root{", dark ? "dark" : "light");
+        for (int part = TEXT_BODY; part < TEXT_PARTS; part++) {
+            COLORREF c = S.text_colors[dark][part];
+            if (c != CLR_INVALID)
+                buf_printf(b, "%s:#%02x%02x%02x;", props[part], (unsigned)GetRValue(c),
+                           (unsigned)GetGValue(c), (unsigned)GetBValue(c));
+        }
+        buf_puts(b, "}}");
+    }
     (void)for_export;
 }
 
@@ -724,13 +735,7 @@ void set_active_heading(Doc *d, int idx) {
     if (idx == d->head_active) return;
     d->head_active = idx;
     InvalidateRect(d->outline, NULL, FALSE);
-    if (idx >= 0) {
-        RECT r;
-        GetClientRect(d->outline, &r);
-        int ih = (int)SendMessageW(d->outline, LB_GETITEMHEIGHT, 0, 0), top = (int)SendMessageW(d->outline, LB_GETTOPINDEX, 0, 0);
-        int vis = ih > 0 ? r.bottom / ih : 1;
-        if (idx < top || idx >= top + vis) SendMessageW(d->outline, LB_SETTOPINDEX, (WPARAM)(idx - vis / 3 > 0 ? idx - vis / 3 : 0), 0);
-    }
+    outline_anchor(d);
 }
 
 int heading_for_line(Doc *d, int line, int bottom) {

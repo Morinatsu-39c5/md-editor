@@ -838,12 +838,30 @@ LRESULT sidebar_notify(Doc *d, NMHDR *nm) {
 /* the outline                                                         */
 /* ------------------------------------------------------------------ */
 
+void outline_anchor(Doc *d) {
+    int row = d->head_active;
+    if (!d->sidebar || row < 0 || row >= d->nheads || !IsWindowVisible(d->outline)) return;
+    RECT viewport;
+    GetClientRect(d->outline, &viewport);
+    int height = viewport.bottom - viewport.top;
+    int item_height = (int)SendMessageW(d->outline, LB_GETITEMHEIGHT, 0, 0);
+    if (height <= 0 || item_height <= 0) return;
+    /* List boxes scroll in whole rows. Round to the nearest row center. */
+    int top = row - (int)(height * 0.618 / item_height);
+    if (top < 0) top = 0;
+    if (top != SendMessageW(d->outline, LB_GETTOPINDEX, 0, 0))
+        SendMessageW(d->outline, LB_SETTOPINDEX, (WPARAM)top, 0);
+}
+
 void outline_reload(Doc *d) {
-    SendMessageW(d->outline, WM_SETREDRAW, FALSE, 0);
+    int visible = (GetWindowLongW(d->outline, GWL_STYLE) & WS_VISIBLE) != 0;
+    if (visible) SendMessageW(d->outline, WM_SETREDRAW, FALSE, 0);
+    int old_count = (int)SendMessageW(d->outline, LB_GETCOUNT, 0, 0);
     int top = (int)SendMessageW(d->outline, LB_GETTOPINDEX, 0, 0);
     SendMessageW(d->outline, LB_SETCOUNT, (WPARAM)d->nheads, 0);
-    SendMessageW(d->outline, LB_SETTOPINDEX, (WPARAM)(top < d->nheads ? top : 0), 0);
-    SendMessageW(d->outline, WM_SETREDRAW, TRUE, 0);
+    SendMessageW(d->outline, LB_SETTOPINDEX, (WPARAM)(top >= 0 && top < d->nheads ? top : 0), 0);
+    if (visible) SendMessageW(d->outline, WM_SETREDRAW, TRUE, 0);
+    if (d->nheads != old_count) outline_anchor(d);
     InvalidateRect(d->outline, NULL, TRUE);
 }
 
@@ -886,6 +904,11 @@ void outline_click(Doc *d) {
 static LRESULT CALLBACK outline_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref) {
     Doc *d = (Doc *)ref;
     switch (msg) {
+    case WM_SIZE: {
+        LRESULT result = DefSubclassProc(h, msg, wp, lp);
+        outline_anchor(d);
+        return result;
+    }
     case WM_MOUSEMOVE: {
         LRESULT r = SendMessageW(h, LB_ITEMFROMPOINT, 0, lp);
         int i = HIWORD(r) ? -1 : (int)LOWORD(r);
@@ -940,7 +963,11 @@ void sidebar_style(Doc *d) {
     TreeView_SetBkColor(d->tree, P.side_bg);
     TreeView_SetTextColor(d->tree, P.side_fg);
     SendMessageW(d->tree, WM_SETFONT, (WPARAM)d->f_ui, TRUE);
-    SendMessageW(d->outline, LB_SETITEMHEIGHT, 0, dpi_scale(d, 26));
+    int row_height = dpi_scale(d, 26);
+    if (SendMessageW(d->outline, LB_GETITEMHEIGHT, 0, 0) != row_height) {
+        SendMessageW(d->outline, LB_SETITEMHEIGHT, 0, row_height);
+        outline_anchor(d);
+    }
     InvalidateRect(d->outline, NULL, TRUE);
     for (int i = 0; i < 3; i++) InvalidateRect(d->files_btn[i], NULL, TRUE);
 }

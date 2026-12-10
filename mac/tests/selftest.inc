@@ -83,6 +83,12 @@ static void st_click_row(Doc *d, id table, long row) {
     send1(d->window, "sendEvent:", st_mouse(1, d, wp));
 }
 
+static double st_outline_position(Doc *d) {
+    CGRect viewport = getRect(send(d->table, "enclosingScrollView"), "documentVisibleRect");
+    CGRect row = MSG_STRET(CGRect, long)(d->table, S("rectOfRow:"), d->head_rs.active);
+    return (CGRectGetMidY(row) - CGRectGetMinY(viewport)) / CGRectGetHeight(viewport);
+}
+
 /* Outline: no focus ring, real clicks, hover, and following editor / preview scrolls. */
 static void st_outline_tests(Doc *d, void (^done)(void)) {
     send1(NSApp, "setAppearance:", send1(C("NSAppearance"), "appearanceNamed:", NSS("NSAppearanceNameAqua")));
@@ -91,6 +97,28 @@ static void st_outline_tests(Doc *d, void (^done)(void)) {
     set_mode(d, MODE_SPLIT);
     ST_CHECK(getL(d->table, "focusRingType") == 1 && getB(d->table, "refusesFirstResponder"),
              "outline: no focus ring and never takes keyboard focus");
+
+    Doc *long_doc = doc_new(1);
+    Buf long_text;
+    buf_init(&long_text);
+    for (int i = 1; i <= 100; i++) buf_printf(&long_text, "## Section %d\n\nParagraph.\n\n", i);
+    set_text(long_doc, NSS(buf_cstr(&long_text)));
+    buf_free(&long_text);
+    long_doc->outline = 1;
+    set_mode(long_doc, MODE_SPLIT);
+    go_to_line(long_doc, long_doc->heads[44].line);
+    double fraction = st_outline_position(long_doc);
+    ST_CHECK(fabs(fraction - 0.618) < 0.01, "outline anchors a middle row at 61.8%% (%.3f)", fraction);
+    long_doc->outline = 0;
+    apply_layout(long_doc);
+    long_doc->outline = 1;
+    apply_layout(long_doc);
+    fraction = st_outline_position(long_doc);
+    ST_CHECK(long_doc->head_rs.active == 44 && fabs(fraction - 0.618) < 0.01,
+             "reopened outline restores the selected row at 61.8%% (%.3f)", fraction);
+    long_doc->dirty = 0;
+    send(long_doc->window, "close");
+    send1(d->window, "makeKeyAndOrderFront:", nil);
 
     go_to_line(d, d->heads[5].line);
     ST_CHECK(d->head_rs.active == 5, "outline follows editor scroll (active=%d)", d->head_rs.active);
@@ -745,7 +773,7 @@ static const char *st_fg_hex(Doc *d, unsigned long at) {
     static char out[8];
     id c = MSG(id, id, unsigned long, void *)(send(d->tv, "textStorage"), S("attribute:atIndex:effectiveRange:"),
                                              NSForegroundColorAttributeName, at, NULL);
-    color_hex(c, out);
+    color_hex(resolve_color(c, send(d->tv, "effectiveAppearance")), out);
     return out;
 }
 
@@ -768,10 +796,15 @@ static void st_look_tests(void (^next)(void)) {
              "首选项 has 文字 / 外观 / 语言 / 快捷键 pages");
 
     /* text colors and the heading font */
-    st_set_well(g_pf_well[PF_EDITOR], "#112233");
-    st_set_well(g_pf_well[PF_BODY], "#224466");
-    st_set_well(g_pf_well[PF_HEAD], "#aa0000");
-    st_set_well(g_pf_well[PF_CODE], "#008800");
+    sendL(g_pf_theme, "setSelectedSegment:", THEME_LIGHT);
+    app_prefsChanged(g_app_delegate, S("prefsChanged:"), g_pf_theme);
+    st_set_well(g_pf_well[TEXT_LIGHT][PF_EDITOR], "#112233");
+    st_set_well(g_pf_well[TEXT_LIGHT][PF_BODY], "#224466");
+    st_set_well(g_pf_well[TEXT_LIGHT][PF_HEAD], "#aa0000");
+    st_set_well(g_pf_well[TEXT_LIGHT][PF_CODE], "#008800");
+    st_set_well(g_pf_well[TEXT_DARK][PF_EDITOR], "#eeddcc");
+    st_set_well(g_pf_well[TEXT_DARK][PF_BODY], "#bbddff");
+    st_set_well(g_pf_well[TEXT_DARK][PF_HEAD], "#ffaaaa");
     st_pick(g_pf_pop[PF_HEAD], "Georgia");
     sendL(g_pf_field[PF_HEAD], "setIntegerValue:", 150);
     app_prefsChanged(g_app_delegate, S("prefsChanged:"), g_pf_field[PF_HEAD]);
@@ -808,9 +841,13 @@ static void st_look_tests(void (^next)(void)) {
                           app_prefsChanged(g_app_delegate, S("prefsChanged:"), g_pf_theme);
                           id ap = send(NSApp, "appearance");
                           ST_CHECK(ap && strstr(UTF8(send(ap, "name")), "Dark"), "深色 forces dark mode");
+                          ST_CHECK(!strcmp(st_fg_hex(e, at_body), "#eeddcc") && !strcmp(st_fg_hex(e, 2), "#ffaaaa"),
+                                   "dark editor uses its own text and heading colors after resetting the light heading");
                           st_after(0.5, ^{
-                              st_js(e, "matchMedia('(prefers-color-scheme: dark)').matches", ^(const char *dk) {
-                                  ST_CHECK(!strcmp(dk, "1"), "… in the preview too (%s)", dk);
+                              st_js(e, "[+matchMedia('(prefers-color-scheme: dark)').matches, getComputedStyle(document.body).color,"
+                                       "getComputedStyle(document.querySelector('h1')).color].join('|')", ^(const char *dk) {
+                                  ST_CHECK(!strcmp(dk, "1|rgb(187, 221, 255)|rgb(255, 170, 170)"),
+                                           "dark preview uses its own text and heading colors (%s)", dk);
                                   sendL(g_pf_theme, "setSelectedSegment:", THEME_LIGHT);
                                   app_prefsChanged(g_app_delegate, S("prefsChanged:"), g_pf_theme);
                                   st_after(0.5, ^{
@@ -841,7 +878,8 @@ static void st_look_tests(void (^next)(void)) {
                                                   ST_CHECK(getB(e->window, "isOpaque") && !g_bg_color[0] && !g_accent[0] && g_transparency == 0,
                                                            "外观 恢复默认");
                                                   st_reset_page(0);
-                                                  ST_CHECK(!g_fp[PF_HEAD].family[0] && g_fp[PF_HEAD].size == 100 && !g_fp[PF_EDITOR].color[0],
+                                                  ST_CHECK(!g_fp[PF_HEAD].family[0] && g_fp[PF_HEAD].size == 100 &&
+                                                               !g_fp[PF_EDITOR].color[TEXT_LIGHT][0] && !g_fp[PF_EDITOR].color[TEXT_DARK][0],
                                                            "文字 恢复默认");
                                                   /* language */
                                                   Buf before;
@@ -1734,7 +1772,8 @@ static void st_run(void) {
     g_lang_pref = LANG_HANS;
     apply_language();
     for (int k = 0; k < PF_COUNT; k++) {
-        g_fp[k].family[0] = g_fp[k].color[0] = 0;
+        g_fp[k].family[0] = 0;
+        memset(g_fp[k].color, 0, sizeof g_fp[k].color);
         g_fp[k].size = FP_DEFAULT_SIZE[k];
     }
     g_theme = THEME_SYSTEM, g_transparency = 0, g_bg_color[0] = g_accent[0] = 0;

@@ -218,13 +218,15 @@ static Ivar g_doc_ivar;
 static Class g_tv_super;
 /* Text settings: editor, preview body, headings (preview) and code blocks. */
 enum { PF_EDITOR, PF_BODY, PF_HEAD, PF_CODE, PF_COUNT };
+enum { TEXT_LIGHT, TEXT_DARK, TEXT_APPEARANCES };
+static const char *const TEXT_SCHEMES[] = {"light", "dark"};
 typedef struct {
     char family[256]; /* "" = default */
     double size;      /* pt; for headings a percentage of the default sizes */
-    char color[8];    /* "#rrggbb", "" = default */
+    char color[TEXT_APPEARANCES][8]; /* "#rrggbb", "" = default */
 } FontPref;
 static const double FP_DEFAULT_SIZE[PF_COUNT] = {14, 16, 100, 14};
-static FontPref g_fp[PF_COUNT] = {{"", 14, ""}, {"", 16, ""}, {"", 100, ""}, {"", 14, ""}};
+static FontPref g_fp[PF_COUNT] = {{.size = 14}, {.size = 16}, {.size = 100}, {.size = 14}};
 /* Appearance */
 enum { THEME_SYSTEM, THEME_LIGHT, THEME_DARK };
 static int g_theme;
@@ -430,6 +432,33 @@ static id pref_color(const char *hex, const char *system_name) {
 
 static id accent_color(void) { return pref_color(g_accent, "controlAccentColor"); }
 
+static id appearance_for_text(int scheme) {
+    return send1(C("NSAppearance"), "appearanceNamed:",
+                 NSS(scheme == TEXT_DARK ? "NSAppearanceNameDarkAqua" : "NSAppearanceNameAqua"));
+}
+
+static id resolve_color(id c, id appearance) {
+    __block id rgb = nil;
+    MSG(void, void (^)(void))(appearance, S("performAsCurrentDrawingAppearance:"), ^{
+        rgb = send1(c, "colorUsingColorSpace:", send(C("NSColorSpace"), "sRGBColorSpace"));
+    });
+    return rgb ? rgb : c;
+}
+
+static id text_color(int kind, const char *system_name) {
+    struct { char colors[TEXT_APPEARANCES][8], fallback[8]; } values = {0};
+    memcpy(values.colors, g_fp[kind].color, sizeof values.colors);
+    if (kind == PF_HEAD) memcpy(values.fallback, g_accent, sizeof values.fallback);
+    if (!values.colors[TEXT_LIGHT][0] && !values.colors[TEXT_DARK][0])
+        return pref_color(values.fallback, system_name);
+    return MSG(id, id, id (^)(id))(C("NSColor"), S("colorWithName:dynamicProvider:"), nil, ^id(id appearance) {
+        id names[] = {NSS("NSAppearanceNameAqua"), NSS("NSAppearanceNameDarkAqua")};
+        id match = send1(appearance, "bestMatchFromAppearancesWithNames:", array(names, 2));
+        id custom = hex_color(values.colors[str_eq(match, names[1]) ? TEXT_DARK : TEXT_LIGHT]);
+        return custom ? custom : resolve_color(pref_color(values.fallback, system_name), appearance);
+    });
+}
+
 /* A font of `family` ("" = the system monospaced font), regular or bold. */
 static id family_font(const char *family, double size, int bold) {
     if (family[0]) {
@@ -455,7 +484,7 @@ static void build_attrs(void) {
     sendD(ps, "setLineSpacing:", fs * 0.3);
 
     id bk[] = {NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName};
-    id bv[] = {font, pref_color(g_fp[PF_EDITOR].color, "textColor"), ps};
+    id bv[] = {font, text_color(PF_EDITOR, "textColor"), ps};
     g_base_attrs = send(dict(bk, bv, 3), "retain");
     release(ps);
 
@@ -468,12 +497,12 @@ static void build_attrs(void) {
         g_kind_attrs[k] = send(dict(keys_, vals_, n), "retain");                                            \
     } while (0)
     id link = pref_color(g_accent, "systemBlueColor");
-    KIND(HL_HEADING, 2, F, bold, FG, hex_color(g_fp[PF_HEAD].color) ? hex_color(g_fp[PF_HEAD].color) : link);
+    KIND(HL_HEADING, 2, F, bold, FG, text_color(PF_HEAD, "systemBlueColor"));
     KIND(HL_STRONG, 1, F, bold);
     KIND(HL_EMPH, 1, NSObliquenessAttributeName, num_d(0.18));
     KIND(HL_STRIKE, 2, NSStrikethroughStyleAttributeName, num_l(1), FG, color("secondaryLabelColor"));
-    KIND(HL_CODE, 1, FG, pref_color(g_fp[PF_CODE].color, "systemPinkColor"));
-    KIND(HL_CODEBLOCK, 2, F, family_font(g_fp[PF_CODE].family, g_fp[PF_CODE].size, 0), FG, pref_color(g_fp[PF_CODE].color, "systemTealColor"));
+    KIND(HL_CODE, 1, FG, text_color(PF_CODE, "systemPinkColor"));
+    KIND(HL_CODEBLOCK, 2, F, family_font(g_fp[PF_CODE].family, g_fp[PF_CODE].size, 0), FG, text_color(PF_CODE, "systemTealColor"));
     KIND(HL_LINK, 1, FG, link);
     KIND(HL_URL, 2, FG, color("secondaryLabelColor"), NSUnderlineStyleAttributeName, num_l(1));
     KIND(HL_QUOTE, 1, FG, color("secondaryLabelColor"));
@@ -575,14 +604,18 @@ static void style_css(Buf *b, int for_export) {
     css_family(b, g_fp[PF_CODE].family);
     buf_printf(b, "\"SF Mono\", ui-monospace, Menlo, Consolas, monospace;--body-size:%gpx;--code-size:%gpx;--heading-scale:%g;",
                g_fp[PF_BODY].size, g_fp[PF_CODE].size, g_fp[PF_HEAD].size / 100.0);
-    if (g_fp[PF_BODY].color[0]) buf_printf(b, "--fg:%s;", g_fp[PF_BODY].color);
-    if (g_fp[PF_HEAD].color[0]) buf_printf(b, "--heading:%s;", g_fp[PF_HEAD].color);
-    if (g_fp[PF_CODE].color[0]) buf_printf(b, "--code-fg:%s;", g_fp[PF_CODE].color);
     if (g_accent[0]) buf_printf(b, "--link:%s;", g_accent);
     unsigned r, g, bl;
     if (g_bg_color[0] && sscanf(g_bg_color + 1, "%2x%2x%2x", &r, &g, &bl) == 3)
         buf_printf(b, "--bg:%s;--bg-rgb:%u, %u, %u;", g_bg_color, r, g, bl);
     buf_printf(b, "--bg-alpha:%g}", for_export ? 1.0 : 1.0 - g_transparency);
+    static const char *const props[PF_COUNT] = {NULL, "--fg", "--heading", "--code-fg"};
+    for (int a = 0; a < TEXT_APPEARANCES; a++) {
+        buf_printf(b, "@media(prefers-color-scheme:%s){:root{", TEXT_SCHEMES[a]);
+        for (int k = PF_BODY; k < PF_COUNT; k++)
+            if (g_fp[k].color[a][0]) buf_printf(b, "%s:%s;", props[k], g_fp[k].color[a]);
+        buf_puts(b, "}}");
+    }
 }
 
 static void load_preview_shell(Doc *d) {
@@ -704,6 +737,8 @@ static void collect_block_lines(Doc *d) {
     d->nblines = u;
 }
 
+static void anchor_outline(Doc *d);
+
 static void render_doc(Doc *d) {
     const char *u = UTF8(send(d->tv, "string"));
     MdResult r;
@@ -716,12 +751,14 @@ static void render_doc(Doc *d) {
     free(d->html);
     d->html = r.html;
     collect_block_lines(d);
+    int old_count = d->nheads;
     d->heads = r.headings;
     d->nheads = r.nheadings;
     send(d->table, "reloadData");
     if (d->head_rs.active >= d->nheads) d->head_rs.active = -1;
     if (d->head_rs.hover >= d->nheads) d->head_rs.hover = -1;
     follow_editor(d);
+    if (d->nheads != old_count) anchor_outline(d);
     count_text(d, u);
     update_status(d);
     push_preview(d);
@@ -857,12 +894,32 @@ static void sync_preview(Doc *d) {
 
 /* ---- outline: current-section tracking ---- */
 
+static void anchor_outline(Doc *d) {
+    int row = d->head_rs.active;
+    if (!d->outline || row < 0 || row >= d->nheads) return;
+    id table = d->table, scroll = send(table, "enclosingScrollView");
+    CGRect viewport = getRect(scroll, "documentVisibleRect");
+    if (viewport.size.height <= 0) return;
+    CGRect target = MSG_STRET(CGRect, long)(table, S("rectOfRow:"), row);
+    double y = CGRectGetMidY(target) - viewport.size.height * 0.618;
+    CGRect bounds = getRect(table, "bounds");
+    double upper = CGRectGetMaxY(bounds) - viewport.size.height;
+    if (y > upper) y = upper;
+    if (y < bounds.origin.y) y = bounds.origin.y;
+    MSG(void, CGPoint)(table, S("scrollPoint:"), (CGPoint){viewport.origin.x, y});
+}
+
+static void ctrl_outlineResized(id self, SEL _cmd, id note) {
+    DOC_OR_RETURN();
+    anchor_outline(d);
+}
+
 static void set_active_heading(Doc *d, int idx) {
     if (idx >= d->nheads) idx = d->nheads - 1;
     if (idx == d->head_rs.active) return;
     d->head_rs.active = idx;
     sendB(d->table, "setNeedsDisplay:", YES);
-    if (idx >= 0) sendL(d->table, "scrollRowToVisible:", idx);
+    anchor_outline(d);
 }
 
 static int heading_for_line(Doc *d, long line, int bottom) {
@@ -989,6 +1046,7 @@ static void apply_layout(Doc *d) {
     if (p) push_selection(d);
     if (e) follow_editor(d);
     else if (d->loaded) run_js(d, "mdReportScroll()");
+    if (s) anchor_outline(d);
 }
 
 /* The file name of a downloaded document ("README.md"), or its host. */
@@ -1895,6 +1953,11 @@ static Doc *doc_new(int show) {
     d->table = table;
     id title;
     d->outline_section = make_section(T("大纲"), table, &title, H, NULL, 0, nil);
+    id outline_clip = send(send(table, "enclosingScrollView"), "contentView");
+    sendB(outline_clip, "setPostsFrameChangedNotifications:", YES);
+    MSG(void, id, SEL, id, id)(send(C("NSNotificationCenter"), "defaultCenter"),
+                               S("addObserver:selector:name:object:"), d->ctrl, S("outlineResized:"),
+                               NSS("NSViewFrameDidChangeNotification"), outline_clip);
     release(table);
 
     /* explorer for an opened folder */
@@ -4048,6 +4111,12 @@ static const char *const FP_KEYS[PF_COUNT][3] = {{"EditorFont", "FontSize", "Edi
                                                  {"HeadingFont", "HeadingScale", "HeadingColor"},
                                                  {"CodeFont", "CodeFontSize", "CodeColor"}};
 
+static id text_color_key(int kind, int scheme) {
+    char key[32];
+    snprintf(key, sizeof key, "%s.%s", FP_KEYS[kind][2], TEXT_SCHEMES[scheme]);
+    return NSS(key);
+}
+
 static void read_str(const char *key, char *out, size_t n) {
     id v = send1(defaults(), "stringForKey:", NSS(key));
     snprintf(out, n, "%s", v ? UTF8(v) : "");
@@ -4066,7 +4135,14 @@ static void load_settings(void) {
     for (int k = 0; k < PF_COUNT; k++) {
         read_str(FP_KEYS[k][0], g_fp[k].family, sizeof g_fp[k].family);
         g_fp[k].size = clamp_pref(k, MSG(double, id)(ud, S("doubleForKey:"), NSS(FP_KEYS[k][1])));
-        read_str(FP_KEYS[k][2], g_fp[k].color, sizeof g_fp[k].color);
+        id legacy = send1(ud, "stringForKey:", NSS(FP_KEYS[k][2]));
+        for (int a = 0; a < TEXT_APPEARANCES; a++) {
+            id value = send1(ud, "stringForKey:", text_color_key(k, a));
+            const char *hex = UTF8(value ? value : legacy);
+            g_fp[k].color[a][0] = 0;
+            if (hex[0] == '#' && strlen(hex) == 7 && strspn(hex + 1, "0123456789abcdefABCDEF") == 6)
+                memcpy(g_fp[k].color[a], hex, 8);
+        }
     }
     g_theme = (int)MSG(long, id)(ud, S("integerForKey:"), NSS("Theme"));
     g_transparency = MSG(double, id)(ud, S("doubleForKey:"), NSS("Transparency"));
@@ -4080,7 +4156,8 @@ static void save_settings(void) {
     for (int k = 0; k < PF_COUNT; k++) {
         send2(ud, "setObject:forKey:", NSS(g_fp[k].family), NSS(FP_KEYS[k][0]));
         MSG(void, double, id)(ud, S("setDouble:forKey:"), g_fp[k].size, NSS(FP_KEYS[k][1]));
-        send2(ud, "setObject:forKey:", NSS(g_fp[k].color), NSS(FP_KEYS[k][2]));
+        for (int a = 0; a < TEXT_APPEARANCES; a++)
+            send2(ud, "setObject:forKey:", NSS(g_fp[k].color[a]), text_color_key(k, a));
     }
     MSG(void, long, id)(ud, S("setInteger:forKey:"), g_theme, NSS("Theme"));
     MSG(void, double, id)(ud, S("setDouble:forKey:"), g_transparency, NSS("Transparency"));
@@ -4106,9 +4183,7 @@ static void push_style(Doc *d) {
 }
 
 static void apply_theme(void) {
-    id ap = g_theme == THEME_SYSTEM ? nil
-                                    : send1(C("NSAppearance"), "appearanceNamed:",
-                                            NSS(g_theme == THEME_DARK ? "NSAppearanceNameDarkAqua" : "NSAppearanceNameAqua"));
+    id ap = g_theme == THEME_SYSTEM ? nil : appearance_for_text(g_theme == THEME_DARK ? TEXT_DARK : TEXT_LIGHT);
     send1(NSApp, "setAppearance:", ap);
 }
 
@@ -4862,8 +4937,9 @@ static void refresh_tool_tips(Doc *d) {
 
 /* ---- preferences window: 文字 / 外观 / 语言 ---- */
 
-enum { PF_WELL_BG = 10, PF_WELL_ACCENT = 11 }; /* color well / reset button tags; 0…3 are the text kinds */
-static id g_prefs, g_pf_pop[PF_COUNT], g_pf_field[PF_COUNT], g_pf_step[PF_COUNT], g_pf_well[PF_COUNT];
+enum { PF_WELL_BG = TEXT_APPEARANCES * PF_COUNT, PF_WELL_ACCENT };
+static id g_prefs, g_pf_pop[PF_COUNT], g_pf_field[PF_COUNT], g_pf_step[PF_COUNT];
+static id g_pf_well[TEXT_APPEARANCES][PF_COUNT];
 static id g_pf_theme, g_pf_transp, g_pf_transp_value, g_pf_bg_well, g_pf_accent_well, g_pf_lang;
 
 /* what an unset color looks like, for the color wells */
@@ -4971,19 +5047,20 @@ static id pf_reset_button(id view, double W, long tag) {
 
 /* 文字: font, size and color for the editor, preview text, headings and code blocks */
 static id pf_text_page(void) {
-    const double W = 600, H = 300, LX = 16, LW = 110, PX = 132, SX = 392, CX = 486;
+    const double W = 600, H = 300, LX = 16, LW = 110, PX = 132, SX = 367, CX = 460, CW = 68;
     id v = MSG(id, CGRect)(send(C("NSView"), "alloc"), S("initWithFrame:"), (CGRect){{0, 0}, {W, H}});
     double y = H - 36;
     pf_label(v, T("字体"), (CGRect){{PX + 2, y}, {200, 16}}, 11, 0.3, "secondaryLabelColor");
     pf_label(v, T("字号"), (CGRect){{SX, y}, {80, 16}}, 11, 0.3, "secondaryLabelColor");
-    pf_label(v, T("颜色"), (CGRect){{CX, y}, {80, 16}}, 11, 0.3, "secondaryLabelColor");
+    pf_label(v, T("浅色"), (CGRect){{CX, y}, {CW, 16}}, 11, 0.3, "secondaryLabelColor");
+    pf_label(v, T("深色"), (CGRect){{CX + CW, y}, {CW, 16}}, 11, 0.3, "secondaryLabelColor");
     static const char *const rows[PF_COUNT] = {N_("编辑器"), N_("预览正文"), N_("标题"), N_("代码块")};
     static const char *const defs[PF_COUNT] = {N_("默认（系统等宽字体）"), N_("默认（系统字体）"), N_("默认（与正文相同）"),
                                                N_("默认（系统等宽字体）")};
     y -= 36;
     for (int k = 0; k < PF_COUNT; k++, y -= 38) {
         pf_row_label(v, T(rows[k]), LX, LW, y + 5);
-        g_pf_pop[k] = pf_popup(v, (CGRect){{PX, y}, {244, 26}}, k == PF_EDITOR || k == PF_CODE, T(defs[k]));
+        g_pf_pop[k] = pf_popup(v, (CGRect){{PX, y}, {219, 26}}, k == PF_EDITOR || k == PF_CODE, T(defs[k]));
         id f = MSG(id, CGRect)(send(C("NSTextField"), "alloc"), S("initWithFrame:"), (CGRect){{SX, y + 2}, {46, 22}});
         sendL(f, "setAlignment:", 2);
         sendB(send(f, "cell"), "setSendsActionOnEndEditing:", YES); /* apply when focus leaves, not only on Return */
@@ -5001,7 +5078,13 @@ static id pf_text_page(void) {
         release(st);
         g_pf_step[k] = st;
         pf_label(v, k == PF_HEAD ? "%" : "pt", (CGRect){{SX + 70, y + 5}, {24, 17}}, 13, 0, "secondaryLabelColor");
-        g_pf_well[k] = pf_well(v, (CGRect){{CX, y + 1}, {44, 24}}, k);
+        for (int a = 0; a < TEXT_APPEARANCES; a++) {
+            id well = pf_well(v, (CGRect){{CX + a * CW, y + 1}, {39, 24}}, a * PF_COUNT + k);
+            g_pf_well[a][k] = well;
+            const char *label = a == TEXT_LIGHT ? T("浅色模式文字颜色") : T("深色模式文字颜色");
+            send1(well, "setToolTip:", NSS(label));
+            send1(well, "setAccessibilityLabel:", concat(NSS(T(rows[k])), concat(NSS(" "), NSS(label))));
+        }
     }
     pf_note(v, T("代码块的字体和颜色在编辑器和预览中都会使用；标题的字体和大小用于预览，颜色也用于编辑器。"),
             (CGRect){{PX, 56}, {W - PX - 20, 44}});
@@ -5292,7 +5375,10 @@ static void prefs_refresh(void) {
         sendL(g_pf_pop[k], "selectItemAtIndex:", i < 0 ? 0 : i);
         sendL(g_pf_field[k], "setIntegerValue:", (long)g_fp[k].size);
         sendD(g_pf_step[k], "setDoubleValue:", g_fp[k].size);
-        send1(g_pf_well[k], "setColor:", pref_color(g_fp[k].color, PF_DEFAULT_COLOR[k]));
+        for (int a = 0; a < TEXT_APPEARANCES; a++) {
+            id c = pref_color(g_fp[k].color[a], PF_DEFAULT_COLOR[k]);
+            send1(g_pf_well[a][k], "setColor:", resolve_color(c, appearance_for_text(a)));
+        }
     }
     sendL(g_pf_theme, "setSelectedSegment:", g_theme);
     sendD(g_pf_transp, "setDoubleValue:", g_transparency * 100);
@@ -5333,11 +5419,12 @@ static void app_prefsChanged(id self, SEL _cmd, id sender) {
     for (int k = 0; k < PF_COUNT; k++) {
         if (sender == g_pf_step[k]) g_fp[k].size = getD(sender, "doubleValue");
         else if (sender == g_pf_field[k]) g_fp[k].size = (double)getL(sender, "integerValue");
-        else if (sender == g_pf_well[k]) color_hex(send(sender, "color"), g_fp[k].color);
         else if (sender == g_pf_pop[k]) {
             id fam = send(send(sender, "selectedItem"), "representedObject");
             snprintf(g_fp[k].family, sizeof g_fp[k].family, "%s", fam ? UTF8(fam) : "");
         }
+        for (int a = 0; a < TEXT_APPEARANCES; a++)
+            if (sender == g_pf_well[a][k]) color_hex(send(sender, "color"), g_fp[k].color[a]);
     }
     if (sender == g_pf_theme) g_theme = (int)getL(sender, "selectedSegment");
     else if (sender == g_pf_transp) g_transparency = getD(sender, "doubleValue") / 100.0;
@@ -5352,7 +5439,7 @@ static void app_prefsChanged(id self, SEL _cmd, id sender) {
 
 static void app_prefsResetColor(id self, SEL _cmd, id sender) {
     long tag = getL(sender, "tag");
-    if (tag >= 0 && tag < PF_COUNT) g_fp[tag].color[0] = 0;
+    if (tag >= 0 && tag < PF_WELL_BG) g_fp[tag % PF_COUNT].color[tag / PF_COUNT][0] = 0;
     else if (tag == PF_WELL_BG) g_bg_color[0] = 0;
     else if (tag == PF_WELL_ACCENT) g_accent[0] = 0;
     apply_settings();
@@ -5375,7 +5462,8 @@ static void app_prefsReset(id self, SEL _cmd, id sender) {
         g_bg_color[0] = g_accent[0] = 0;
     } else {
         for (int k = 0; k < PF_COUNT; k++) {
-            g_fp[k].family[0] = g_fp[k].color[0] = 0;
+            g_fp[k].family[0] = 0;
+            for (int a = 0; a < TEXT_APPEARANCES; a++) g_fp[k].color[a][0] = 0;
             g_fp[k].size = FP_DEFAULT_SIZE[k];
         }
     }
@@ -5735,6 +5823,7 @@ static void register_classes(void) {
     add_method(ctrl, "windowDidEndLiveResize:", ctrl_didEndLiveResize, "v@:@");
     add_method(ctrl, "windowWillStartLiveResize:", ctrl_willStartLiveResize, "v@:@");
     add_method(ctrl, "windowDidResize:", ctrl_windowDidResize, "v@:@");
+    add_method(ctrl, "outlineResized:", ctrl_outlineResized, "v@:@");
     add_method(ctrl, "relayoutTimer:", ctrl_relayoutTimer, "v@:@");
     add_method(ctrl, "selSyncTimer:", ctrl_selSyncTimer, "v@:@");
     add_method(ctrl, "validateToolbarItem:", ctrl_validateToolbarItem, "B@:@");
