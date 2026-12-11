@@ -123,15 +123,10 @@ struct DocumentView: View {
     private let settings = AppSettings.shared
     private static let controlClearance: CGFloat = 44
 
+    private var acceptsDocumentGestures: Bool { !showSettings && sample == nil && !sync.tableRequest }
+
     var body: some View {
-        documentLayout
-        .toolbar(.hidden, for: .navigationBar)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .statusBarHidden(true)
-        .persistentSystemOverlays(.hidden)
-        .overlay { PencilMenuView(menu: pencilMenu, sync: sync, canEdit: mode != .preview) }
-        .modifier(PencilInput(menu: pencilMenu, enabled: !showSettings && sample == nil && !sync.tableRequest))
-        .tint(settings.tint)
+        interactiveDocument
         .sheet(isPresented: $sync.tableRequest) { InsertTableView(sync: sync) }
         .sheet(isPresented: $showSettings) { SettingsView(openSample: openSample) }
         .fullScreenCover(item: $sample) { SampleView(document: $0) }
@@ -169,6 +164,18 @@ struct DocumentView: View {
             try? await Task.sleep(for: .milliseconds(60))
             if !Task.isCancelled { render() }
         }
+    }
+
+    private var interactiveDocument: some View {
+        documentLayout
+            .toolbar(.hidden, for: .navigationBar)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .statusBarHidden(true)
+            .persistentSystemOverlays(.hidden)
+            .overlay { PencilMenuView(menu: pencilMenu, sync: sync, canEdit: mode != .preview) }
+            .modifier(PencilInput(menu: pencilMenu, enabled: acceptsDocumentGestures))
+            .gesture(DocumentBackGesture(enabled: acceptsDocumentGestures, close: close))
+            .tint(settings.tint)
     }
 
     private var documentLayout: some View {
@@ -369,6 +376,40 @@ struct DocumentView: View {
             }
             .frame(width: w, height: geo.size.height, alignment: .topLeading)
             .clipped()
+        }
+    }
+}
+
+private struct DocumentBackGesture: UIGestureRecognizerRepresentable {
+    let enabled: Bool
+    let close: () -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIScreenEdgePanGestureRecognizer {
+        let recognizer = UIScreenEdgePanGestureRecognizer()
+        recognizer.edges = .left
+        recognizer.maximumNumberOfTouches = 1
+        recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        recognizer.delegate = context.coordinator
+        return recognizer
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIScreenEdgePanGestureRecognizer, context: Context) {
+        recognizer.isEnabled = enabled
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIScreenEdgePanGestureRecognizer, context: Context) {
+        guard recognizer.state == .ended else { return }
+        let offset = recognizer.translation(in: recognizer.view)
+        if offset.x >= 56 && offset.x > abs(offset.y) { close() }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIScreenEdgePanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: pan.view)
+            return velocity.x > abs(velocity.y)
         }
     }
 }
