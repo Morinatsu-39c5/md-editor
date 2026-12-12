@@ -3,7 +3,7 @@ rem MD Editor for Windows — build with the Visual Studio 2022 (Build Tools) C/
 rem
 rem   win\build.bat          build build\win\MDEditor\MDEditor.exe
 rem   win\build.bat run      build and start it
-rem   win\build.bat test     the Markdown renderer and translation tests
+rem   win\build.bat test     the Markdown renderer, translation and regex tests
 rem   win\build.bat dist     build and zip it as build\win\MDEditor-windows-x64.zip
 rem
 rem The WebView2 SDK (headers and the static loader) is downloaded from nuget.org
@@ -61,6 +61,8 @@ exit /b 0
 :test
 cl %CFLAGS% /std:c17 /Fo%OUT%\obj\ /Fe%OUT%\test_md.exe %CORE% shared\tests\test_md.c || exit /b 1
 cl %CFLAGS% /std:c17 /Fo%OUT%\obj\ /Fe%OUT%\test_i18n.exe %SHARED%\i18n.c shared\tests\test_i18n.c || exit /b 1
+cl %CFLAGS% /std:c++17 /Fo%OUT%\obj\ /Fe%OUT%\test_regex.exe win\regex.cpp win\tests\test_regex.cpp || exit /b 1
+%OUT%\test_regex.exe || exit /b 1
 %OUT%\test_md.exe || exit /b 1
 %OUT%\test_i18n.exe win/main.c win/editor.c win/files.c win/find.c || exit /b 1
 exit /b 0

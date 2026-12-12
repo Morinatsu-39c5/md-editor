@@ -9,6 +9,7 @@
 #include <windowsx.h>
 
 enum { FIND_CASE, FIND_WORD, FIND_REGEX };
+enum { FIND_BAD_PATTERN = 1, FIND_NO_MEMORY };
 enum { FB_PREV, FB_NEXT, FB_CLOSE };
 
 int find_height(Doc *d) {
@@ -25,6 +26,13 @@ static wchar_t *field_text(HWND h) {
 
 static void find_label(Doc *d) {
     char buf[64];
+    if (d->find_bad == FIND_NO_MEMORY) {
+        wchar_t message[256] = L"";
+        FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL,
+                       ERROR_NOT_ENOUGH_MEMORY, 0, message, _countof(message), NULL);
+        SetWindowTextW(d->find_count, message);
+        return;
+    }
     if (d->find_bad) snprintf(buf, sizeof buf, "%s", T("正则表达式无效"));
     else if (!GetWindowTextLengthW(d->find_edit)) buf[0] = 0;
     else if (!d->nhits) snprintf(buf, sizeof buf, "%s", T("无结果"));
@@ -62,10 +70,37 @@ void find_push_preview(Doc *d) {
 
 static int word_char(wchar_t c) { return c == '_' || IsCharAlphaNumericW(c); }
 
-/* editor highlights of the matches (background colour, outside the undo history) */
-static void paint_hits(Doc *d) {
+/* Binary search the sorted matches for the first one overlapping or after pos. */
+static long hit_at_or_after(Doc *d, int pos) {
+    long lo = 0, hi = d->nhits;
+    while (lo < hi) {
+        long mid = lo + (hi - lo) / 2;
+        if (d->hits[mid].a + d->hits[mid].n <= pos) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+/* Painting thousands of separate TOM formats is slow, especially after
+   undo. Keep all matches for navigation and replacement, but paint only
+   the visible ones and a margin when the result set is large. */
+enum { FIND_PAINT_LIMIT = 1024 };
+
+void find_view_changed(Doc *d) {
+    if (d->find_shown && d->nhits > FIND_PAINT_LIMIT)
+        SetTimer(d->hwnd, TIMER_FIND_PAINT, 50, NULL);
+}
+
+static void paint_hits(Doc *d, long first, long end) {
     if (!d->tom) return;
-    if (!d->find_painted && !d->nhits) return;
+    if (!d->find_painted && first == end) return;
+    /* TOM formatting can send EN_CHANGE, which would mark the file dirty
+       and recursively run this search again for every highlighted range. */
+    DWORD mask = (DWORD)SendMessageW(d->editor, EM_GETEVENTMASK, 0, 0);
+    LRESULT modified = SendMessageW(d->editor, EM_GETMODIFY, 0, 0);
+    int composing = d->composing;
+    d->composing |= 2;
+    SendMessageW(d->editor, EM_SETEVENTMASK, 0, 0);
     long n;
     ITextDocument_Undo(d->tom, tomSuspend, NULL);
     ITextDocument_Freeze(d->tom, &n);
@@ -73,7 +108,7 @@ static void paint_hits(Doc *d) {
     ITextFont *f = NULL;
     if (SUCCEEDED(ITextDocument_Range(d->tom, 0, 0x7FFFFFFF, &r)) && r && SUCCEEDED(ITextRange_GetFont(r, &f)) && f) {
         if (d->find_painted) ITextFont_SetBackColor(f, tomAutoColor);
-        for (long i = 0; i < d->nhits && i < 20000; i++) {
+        for (long i = first; i < end; i++) {
             ITextRange_SetRange(r, d->hits[i].a, d->hits[i].a + d->hits[i].n);
             ITextFont_SetBackColor(f, (long)P.find_hl);
         }
@@ -82,7 +117,43 @@ static void paint_hits(Doc *d) {
     if (r) ITextRange_Release(r);
     ITextDocument_Unfreeze(d->tom, &n);
     ITextDocument_Undo(d->tom, tomResume, NULL);
-    d->find_painted = d->nhits > 0;
+    SendMessageW(d->editor, EM_SETMODIFY, (WPARAM)modified, 0);
+    SendMessageW(d->editor, EM_SETEVENTMASK, 0, mask);
+    d->composing = composing;
+    d->find_painted = first < end;
+}
+
+void find_repaint(Doc *d) {
+    KillTimer(d->hwnd, TIMER_FIND_PAINT);
+    long first = 0, end = d->nhits;
+    if (end > FIND_PAINT_LIMIT) {
+        RECT rect;
+        SendMessageW(d->editor, EM_GETRECT, 0, (LPARAM)&rect);
+        POINTL top = {rect.left + 1, rect.top + 1}, bottom = {rect.right - 1, rect.bottom - 1};
+        int a = (int)SendMessageW(d->editor, EM_CHARFROMPOS, 0, (LPARAM)&top);
+        int b = (int)SendMessageW(d->editor, EM_CHARFROMPOS, 0, (LPARAM)&bottom);
+        first = hit_at_or_after(d, a);
+        if (first > 64) first -= 64;
+        else first = 0;
+        if (b >= a) {
+            long last = hit_at_or_after(d, b);
+            if (end - last > 64) end = last + 64;
+        }
+        if (end - first > FIND_PAINT_LIMIT) end = first + FIND_PAINT_LIMIT;
+    }
+    paint_hits(d, first, end);
+}
+
+/* Never expose a partial set of matches to Replace All. */
+static int resize_hits(Doc *d, size_t count) {
+    Hit *hits = realloc(d->hits, sizeof *hits * count);
+    if (!hits) {
+        d->nhits = 0;
+        d->find_bad = FIND_NO_MEMORY;
+        return 0;
+    }
+    d->hits = hits;
+    return 1;
 }
 
 /* Recompute the matches (none is current afterwards). */
@@ -94,7 +165,7 @@ static void find_compute(Doc *d) {
     int n;
     const wchar_t *t = doc_text(d, &n);
     if (q && q[0]) {
-        long cap = 0;
+        size_t cap = 0;
         if (d->find_opts[FIND_REGEX]) {
             wchar_t *pat = q;
             wchar_t *wrapped = NULL;
@@ -105,12 +176,11 @@ static void find_compute(Doc *d) {
                 pat = wrapped;
             }
             long *m = NULL;
-            long k = rx_find_all(t, n, pat, !d->find_opts[FIND_CASE], 20000, &m);
+            long k = rx_find_all(t, n, pat, !d->find_opts[FIND_CASE], &m);
             free(wrapped);
-            if (k < 0) d->find_bad = 1;
-            else {
-                d->hits = realloc(d->hits, sizeof *d->hits * (size_t)(k + 1));
-                for (long i = 0; i < k; i++) d->hits[d->nhits++] = (Hit){(int)m[2 * i], (int)m[2 * i + 1]};
+            if (k < 0) d->find_bad = k == -2 ? FIND_NO_MEMORY : FIND_BAD_PATTERN;
+            else if (k && resize_hits(d, (size_t)k)) {
+                for (size_t i = 0; i < (size_t)k; i++) d->hits[d->nhits++] = (Hit){(int)m[2 * i], (int)m[2 * i + 1]};
             }
             free(m);
         } else {
@@ -119,25 +189,30 @@ static void find_compute(Doc *d) {
             const wchar_t *h = t;
             if (!d->find_opts[FIND_CASE]) {
                 hay = malloc(sizeof *hay * (size_t)(n + 1));
+                if (!hay) { d->find_bad = FIND_NO_MEMORY; goto done; }
                 memcpy(hay, t, sizeof *hay * (size_t)(n + 1));
                 CharLowerBuffW(hay, (DWORD)n);
                 CharLowerBuffW(needle, (DWORD)qn);
                 h = hay;
             }
             int wb = d->find_opts[FIND_WORD], ws = wb && word_char(q[0]), we = wb && word_char(q[qn - 1]);
-            for (int i = 0; i + qn <= n && d->nhits < 20000; i++) {
+            for (int i = 0; i <= n - qn; i++) {
                 if (h[i] != needle[0] || wmemcmp(h + i, needle, (size_t)qn)) continue;
                 if (ws && i > 0 && word_char(t[i - 1])) continue;
                 if (we && i + qn < n && word_char(t[i + qn])) continue;
-                if (d->nhits == cap) d->hits = realloc(d->hits, sizeof *d->hits * (size_t)(cap = cap ? cap * 2 : 64));
+                if ((size_t)d->nhits == cap) {
+                    cap = cap ? cap * 2 : 64;
+                    if (!resize_hits(d, cap)) break;
+                }
                 d->hits[d->nhits++] = (Hit){i, qn};
                 i += qn - 1;
             }
             free(hay);
         }
     }
+done:
     free(q);
-    paint_hits(d);
+    find_repaint(d);
     find_label(d);
     find_push_preview(d);
 }
@@ -212,7 +287,6 @@ static wchar_t *replacement(Doc *d, Hit h) {
     wchar_t *r = rx_replacement(t, n, h.a, h.n, pat, !d->find_opts[FIND_CASE], tmpl);
     free(wrapped);
     free(q);
-    if (!r) return tmpl;
     free(tmpl);
     return r;
 }
@@ -229,6 +303,8 @@ static void find_replace_one(Doc *d) {
         return;
     }
     wchar_t *rep = replacement(d, d->hits[d->hit]);
+    if (!rep) { MessageBeep(MB_OK); return; }
+    paint_hits(d, 0, 0); /* keep temporary formatting out of the undo record */
     replace_text(d, a, b, rep);
     int after = a + (int)wcslen(rep);
     free(rep);
@@ -248,24 +324,40 @@ static void find_replace_all(Doc *d) {
     int tn;
     const wchar_t *t = doc_text(d, &tn);
     int first = d->hits[0].a, last = d->hits[n - 1].a + d->hits[n - 1].n;
+    size_t limit = (size_t)SendMessageW(d->editor, EM_GETLIMITTEXT, 0, 0);
+    size_t kept = (size_t)(tn - (last - first));
+    if (kept > limit) { MessageBeep(MB_OK); return; }
+    size_t available = limit - kept;
     /* one replacement of the whole span [first match, last match) */
-    size_t cap = (size_t)(last - first) + 64, len = 0;
-    wchar_t *out = malloc(sizeof *out * cap);
-    int pos = first;
-    for (long i = 0; i < n; i++) {
-        Hit h = d->hits[i];
-        wchar_t *rep = replacement(d, h);
-        t = doc_text(d, &tn);
-        size_t need = len + (size_t)(h.a - pos) + wcslen(rep) + 1;
-        if (need > cap) out = realloc(out, sizeof *out * (cap = need * 2));
-        memcpy(out + len, t + pos, sizeof *out * (size_t)(h.a - pos));
-        len += (size_t)(h.a - pos);
-        memcpy(out + len, rep, sizeof *out * wcslen(rep));
-        len += wcslen(rep);
-        pos = h.a + h.n;
+    wchar_t *out;
+    if (d->find_opts[FIND_REGEX]) {
+        out = replacement(d, (Hit){first, last - first});
+        if (!out || wcslen(out) > available) { free(out); MessageBeep(MB_OK); return; }
+    } else {
+        wchar_t *rep = field_text(d->repl_edit);
+        size_t size = wcslen(rep);
+        size_t len = (size_t)(last - first) - (size_t)n * d->hits[0].n + (size_t)n * size;
+        if (len > available) {
+            free(rep);
+            MessageBeep(MB_OK);
+            return;
+        }
+        out = malloc(sizeof *out * (len + 1));
+        if (!out) { free(rep); MessageBeep(MB_OK); return; }
+        wchar_t *dest = out;
+        int pos = first;
+        for (long i = 0; i < n; i++) {
+            Hit h = d->hits[i];
+            wmemcpy(dest, t + pos, (size_t)(h.a - pos));
+            dest += h.a - pos;
+            wmemcpy(dest, rep, size);
+            dest += size;
+            pos = h.a + h.n;
+        }
+        *dest = 0;
         free(rep);
     }
-    out[len] = 0;
+    paint_hits(d, 0, 0);
     replace_text(d, first, last, out);
     free(out);
     find_compute(d);
@@ -324,7 +416,7 @@ void hide_find(Doc *d) {
     d->find_shown = 0;
     d->nhits = 0;
     d->hit = -1;
-    paint_hits(d);
+    find_repaint(d);
     find_push_preview(d);
     layout(d);
     if (d->mode != MODE_PREVIEW) SetFocus(d->editor);

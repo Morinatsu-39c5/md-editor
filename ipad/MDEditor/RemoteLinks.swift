@@ -32,14 +32,17 @@ enum RemoteLinks {
     /// A GitHub or GitLab file page → the raw file it shows; other URLs as they are.
     static func raw(_ url: URL) -> URL {
         let u = url.absoluteString
-        let github = "https://github.com/"
-        if u.hasPrefix(github), let blob = u.range(of: "/blob/") {
-            let repo = u[u.index(u.startIndex, offsetBy: github.count)..<blob.lowerBound]
-            if repo.filter({ $0 == "/" }).count == 1 { // github.com/user/repo/blob/ref/path
-                var rest = String(u[blob.upperBound...])
-                if let q = rest.firstIndex(of: "?") { rest = String(rest[..<q]) } // ?plain=1 and the like
-                if let r = URL(string: "https://raw.githubusercontent.com/\(repo)/\(rest)") { return r }
-            }
+        if url.host?.lowercased() == "github.com", url.scheme?.lowercased() == "https",
+           url.user == nil, url.password == nil, url.port == nil,
+           var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            var path = parts.percentEncodedPath.components(separatedBy: "/")
+            // /owner/repo/blob/ref/path — "blob" can itself be an owner or repo.
+            guard path.count >= 6, path[3] == "blob", !path.dropFirst().contains("") else { return url }
+            path.remove(at: 3)
+            parts.host = "raw.githubusercontent.com"
+            parts.percentEncodedPath = path.joined(separator: "/")
+            parts.query = nil
+            return parts.url ?? url
         }
         if let blob = u.range(of: "/-/blob/"), // GitLab
            let r = URL(string: u[..<blob.lowerBound] + "/-/raw/" + u[blob.upperBound...]) {

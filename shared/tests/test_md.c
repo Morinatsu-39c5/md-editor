@@ -149,6 +149,10 @@ static const struct {
     {"aligned", "$$\n\\begin{aligned}a&=b\\\\c&=d\\end{aligned}\n$$", "<mi></mi><mo>=</mo>", NULL},
     {"math in list", "- item $x^2$", "<li>item <math>", NULL},
     {"heading slug ignores TeX", "# Area $\\pi r^2$", "<h1 id=\"area-πr2\">", NULL},
+    {"footnotes follow body order", "first[^a]\n\n# next[^b]\n\n[^a]: A\n[^b]: B",
+     "<h1 id=\"next\">next<sup class=\"footnote-ref\"><a href=\"#fn-2\" id=\"fnref-2\">2</a>", NULL},
+    {"heading repeats body note", "[TOC]\n\nfirst[^a]\n\n# next[^a]\n\n[^a]: A",
+     "<h1 id=\"next\">next<sup class=\"footnote-ref\"><a href=\"#fn-1\">1</a>", "#fn-2"},
     {"html escaped in annotation", "$a<b$", "<mo>&lt;</mo>", "<b"},
 };
 
@@ -234,6 +238,26 @@ int main(void) {
     }
     md_result_free(&r);
 
+    Buf repeated;
+    buf_init(&repeated);
+    buf_puts(&repeated, "# A-1\n# A\n# A-1\n");
+    for (int i = 0; i < 5000; i++) buf_puts(&repeated, "# A\n");
+    md_render(repeated.data, repeated.len, 0, &r);
+    total++;
+    if (r.nheadings != 5003 || strcmp(r.headings[2].id, "a-1-1") ||
+        strcmp(r.headings[3].id, "a-2") || strcmp(r.headings[5002].id, "a-5001")) {
+        failures++;
+        printf("FAIL duplicate heading suffixes\n");
+    }
+    md_result_free(&r);
+    buf_free(&repeated);
+
+    total++;
+    if (md_task_offset("- [ ]\r\n") != 3 || md_task_offset("> 12)   [X] test") != 9 ||
+        md_task_offset("-\t[ ] item") != 3 || md_task_offset("- [x]suffix") != -1 || md_task_offset("text [ ]") != -1) {
+        failures++;
+        printf("FAIL task marker offsets\n");
+    }
     stress();
     fuzz_math();
     printf("%d/%d passed\n", total - failures, total);

@@ -329,15 +329,14 @@ final class SyncController {
 
     // MARK: task checkboxes
 
-    private static let taskPattern = try! NSRegularExpression(pattern: #"^[ >]*(?:[-*+]|\d{1,9}[.)])[ \t]+\[([ xX])\]"#)
-
     /// Flips `[ ]` ↔ `[x]` on a source line, through the text view so it can be undone.
     func toggleTask(line: Int) {
         guard let tv = textView, line >= 0, line < lineIndex.count else { return }
         let s = tv.textStorage.string as NSString
         let lr = s.lineRange(for: NSRange(location: lineIndex.start(of: line), length: 0))
-        guard let m = Self.taskPattern.firstMatch(in: s as String, range: lr) else { return }
-        let box = m.range(at: 1)
+        let offset = md_task_offset(s.substring(with: lr))
+        guard offset >= 0 else { return }
+        let box = NSRange(location: lr.location + Int(offset), length: 1)
         replace(box, with: s.substring(with: box) != " " ? " " : "x")
     }
 

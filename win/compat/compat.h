@@ -3,6 +3,9 @@
 #ifndef MD_WIN_COMPAT_H
 #define MD_WIN_COMPAT_H
 
+/* These shims are for the shared C sources only. */
+#ifndef __cplusplus
+
 #include <stddef.h>
 #include <string.h>
 
@@ -16,5 +19,6 @@ static __inline void *md_memmem(const void *hay, size_t hn, const void *needle, 
     return NULL;
 }
 #define memmem md_memmem
+#endif /* !__cplusplus */
 
 #endif

@@ -5,12 +5,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <new>
 #include <regex>
 #include <string>
 #include <vector>
 
 extern "C" {
-long rx_find_all(const wchar_t *text, long n, const wchar_t *pat, int icase, long max, long **out);
+long rx_find_all(const wchar_t *text, long n, const wchar_t *pat, int icase, long **out);
 wchar_t *rx_replacement(const wchar_t *text, long n, long a, long len, const wchar_t *pat, int icase, const wchar_t *fmt);
 }
 
@@ -21,72 +22,73 @@ static std::wregex::flag_type flags(int icase) {
 }
 
 static bool has_anchors(const wchar_t *p) {
+    bool in_class = false;
     for (; *p; p++) {
         if (*p == L'\\' && p[1]) {
             p++;
             continue;
         }
-        if (*p == L'^' || *p == L'$') return true;
+        if (*p == L'[') in_class = true;
+        if (*p == L']') in_class = false;
+        if (!in_class && (*p == L'^' || *p == L'$')) return true;
     }
     return false;
 }
 
-static void collect(const wchar_t *text, long from, long to, const std::wregex &re, std::vector<long> &v, long max, bool prev) {
-    auto fl = prev && from > 0 ? std::regex_constants::match_prev_avail : std::regex_constants::match_default;
-    for (std::wcregex_iterator it(text + from, text + to, re, fl), end; it != end && (long)v.size() / 2 < max; ++it) {
-        if (it->length(0) == 0) continue; // e.g. ^ or a*
-        v.push_back(from + (long)it->position(0));
-        v.push_back((long)it->length(0));
+template<class Visit>
+static void matches(const wchar_t *text, long n, const wchar_t *pat, int icase, Visit visit) {
+    std::wregex re(pat, flags(icase));
+    bool lines = has_anchors(pat);
+    for (long from = 0; from < n;) {
+        long to = lines ? from : n;
+        while (to < n && text[to] != L'\n') to++;
+        for (std::wcregex_iterator it(text + from, text + to, re), end; it != end; ++it) {
+            if (it->length() && !visit(*it)) return;
+        }
+        if (to == n) break;
+        from = to + 1;
     }
 }
 
-long rx_find_all(const wchar_t *text, long n, const wchar_t *pat, int icase, long max, long **out) {
+long rx_find_all(const wchar_t *text, long n, const wchar_t *pat, int icase, long **out) {
     *out = nullptr;
     try {
-        std::wregex re(pat, flags(icase));
         std::vector<long> v;
-        if (has_anchors(pat)) {
-            for (long s = 0; s <= n && (long)v.size() / 2 < max;) {
-                long e = s;
-                while (e < n && text[e] != L'\n') e++;
-                collect(text, s, e, re, v, max, false);
-                s = e + 1;
-            }
-        } else {
-            collect(text, 0, n, re, v, max, false);
-        }
-        *out = (long *)std::malloc(sizeof(long) * (v.size() + 2));
-        if (!v.empty()) std::memcpy(*out, v.data(), sizeof(long) * v.size());
+        matches(text, n, pat, icase, [&](const std::wcmatch &m) {
+            v.push_back((long)(m[0].first - text));
+            v.push_back((long)m.length());
+            return true;
+        });
+        if (v.empty()) return 0;
+        *out = (long *)std::malloc(sizeof(long) * v.size());
+        if (!*out) return -2;
+        std::memcpy(*out, v.data(), sizeof(long) * v.size());
         return (long)(v.size() / 2);
-    } catch (...) { // a bad pattern, or one too complex for the engine
+    } catch (const std::bad_alloc &) {
+        return -2;
+    } catch (...) {
         return -1;
     }
 }
 
+// Format one or all matches in the selected span with the original search context.
 wchar_t *rx_replacement(const wchar_t *text, long n, long a, long len, const wchar_t *pat, int icase, const wchar_t *fmt) {
+    if (a < 0 || len <= 0 || a > n - len) return nullptr;
     try {
-        std::wregex re(pat, flags(icase));
-        long from = 0, to = n;
-        if (has_anchors(pat)) {
-            from = a;
-            while (from > 0 && text[from - 1] != L'\n') from--;
-            to = a;
-            while (to < n && text[to] != L'\n') to++;
-        } else {
-            from = a;
-        }
-        auto fl = from > 0 && !has_anchors(pat) ? std::regex_constants::match_prev_avail : std::regex_constants::match_default;
-        for (std::wcregex_iterator it(text + from, text + to, re, fl), end; it != end; ++it) {
-            long pos = from + (long)it->position(0);
-            if (pos > a) break;
-            if (pos == a && (long)it->length(0) == len) {
-                std::wstring r = it->format(fmt);
-                wchar_t *s = (wchar_t *)std::malloc(sizeof(wchar_t) * (r.size() + 1));
-                std::wmemcpy(s, r.c_str(), r.size() + 1);
-                return s;
-            }
-        }
-        return nullptr;
+        std::wstring result;
+        const wchar_t *next = text + a, *stop = next + len;
+        matches(text, n, pat, icase, [&](const std::wcmatch &m) {
+            if (m[0].first < next) return true;
+            if (m[0].second > stop || (next == text + a && m[0].first != next)) return false;
+            result.append(next, m[0].first);
+            result += m.format(fmt);
+            next = m[0].second;
+            return next < stop;
+        });
+        if (next != stop) return nullptr;
+        wchar_t *s = (wchar_t *)std::malloc(sizeof(wchar_t) * (result.size() + 1));
+        if (s) std::wmemcpy(s, result.c_str(), result.size() + 1);
+        return s;
     } catch (...) {
         return nullptr;
     }

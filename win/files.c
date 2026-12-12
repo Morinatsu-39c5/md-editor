@@ -38,7 +38,7 @@ wchar_t *wdup(const wchar_t *s) { return s ? _wcsdup(s) : NULL; }
 
 const wchar_t *base_name(const wchar_t *path) {
     const wchar_t *a = wcsrchr(path, L'\\'), *b = wcsrchr(path, L'/');
-    const wchar_t *s = a > b ? a : b;
+    const wchar_t *s = !a || (b && b > a) ? b : a;
     return s ? s + 1 : path;
 }
 
@@ -57,13 +57,35 @@ char *read_file(const wchar_t *path, size_t *len) {
                            FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return NULL;
     LARGE_INTEGER sz;
-    if (!GetFileSizeEx(h, &sz) || sz.QuadPart > 512LL * 1024 * 1024) {
+    if (!GetFileSizeEx(h, &sz)) {
+        DWORD error = GetLastError();
         CloseHandle(h);
+        SetLastError(error);
+        return NULL;
+    }
+    if (sz.QuadPart > 512LL * 1024 * 1024) {
+        CloseHandle(h);
+        SetLastError(ERROR_FILE_TOO_LARGE);
         return NULL;
     }
     char *buf = malloc((size_t)sz.QuadPart + 1);
+    if (!buf) {
+        CloseHandle(h);
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
     DWORD got = 0, total = 0;
-    while (total < (DWORD)sz.QuadPart && ReadFile(h, buf + total, (DWORD)sz.QuadPart - total, &got, NULL) && got) total += got;
+    while (total < (DWORD)sz.QuadPart) {
+        BOOL ok = ReadFile(h, buf + total, (DWORD)sz.QuadPart - total, &got, NULL);
+        if (!ok || !got) {
+            DWORD error = ok ? ERROR_HANDLE_EOF : GetLastError();
+            CloseHandle(h);
+            free(buf);
+            SetLastError(error);
+            return NULL;
+        }
+        total += got;
+    }
     CloseHandle(h);
     buf[total] = 0;
     if (len) *len = total;
@@ -71,27 +93,39 @@ char *read_file(const wchar_t *path, size_t *len) {
 }
 
 int write_file(const wchar_t *path, const char *data, size_t len) {
-    wchar_t tmp[MAX_PATH * 2 + 8];
-    swprintf(tmp, MAX_PATH * 2 + 8, L"%s.~tmp", path);
-    HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) { /* e.g. no rights to create files there: write in place */
-        h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (h == INVALID_HANDLE_VALUE) return 0;
-        DWORD put = 0;
-        int ok = WriteFile(h, data, (DWORD)len, &put, NULL) && put == len;
-        return CloseHandle(h) && ok;
+    /* Never truncate the original, even if the directory isn't writable. */
+    if (len > MAXDWORD) { SetLastError(ERROR_FILE_TOO_LARGE); return 0; }
+    static LONG sequence;
+    wchar_t tmp[MAX_PATH * 2 + 40];
+    HANDLE h = INVALID_HANDLE_VALUE;
+    for (int i = 0; i < 100; i++) {
+        if (swprintf(tmp, _countof(tmp), L"%.*ls.mdeditor-%08lx-%08lx.tmp",
+                     (int)(base_name(path) - path), path, GetCurrentProcessId(),
+                     (unsigned long)InterlockedIncrement(&sequence)) < 0) {
+            SetLastError(ERROR_FILENAME_EXCED_RANGE);
+            return 0;
+        }
+        if (!_wcsicmp(tmp, path)) continue;
+        h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() != ERROR_FILE_EXISTS) return 0;
     }
+    if (h == INVALID_HANDLE_VALUE) { SetLastError(ERROR_FILE_EXISTS); return 0; }
     DWORD put = 0;
-    int ok = WriteFile(h, data, (DWORD)len, &put, NULL) && put == len;
-    ok = FlushFileBuffers(h) && ok;
-    CloseHandle(h);
-    if (ok && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) /* keep the original file's attributes and ACL */
-        ok = ReplaceFileW(path, tmp, NULL, REPLACEFILE_IGNORE_MERGE_ERRORS, NULL, NULL) ||
-             MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-    else if (ok)
-        ok = MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-    if (!ok) DeleteFileW(tmp);
-    return ok;
+    DWORD error = ERROR_SUCCESS;
+    if (!WriteFile(h, data, (DWORD)len, &put, NULL)) error = GetLastError();
+    else if (put != len) error = ERROR_WRITE_FAULT;
+    else if (!FlushFileBuffers(h)) error = GetLastError();
+    if (!CloseHandle(h) && !error) error = GetLastError();
+    if (!error) {
+        if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+            if (ReplaceFileW(path, tmp, NULL, REPLACEFILE_IGNORE_MERGE_ERRORS, NULL, NULL)) return 1;
+        } else if (MoveFileExW(tmp, path, MOVEFILE_WRITE_THROUGH)) return 1;
+        error = GetLastError();
+    }
+    DeleteFileW(tmp);
+    SetLastError(error);
+    return 0;
 }
 
 /* Text of a file: UTF-8 / UTF-16 by BOM, UTF-8, GB18030, or the ANSI code page. */
@@ -122,7 +156,7 @@ wchar_t *decode_text(const char *data, size_t len, int *crlf) {
     /* line endings: remember CRLF files, work with \n */
     size_t crlfs = 0, lfs = 0, o = 0;
     for (size_t i = 0; w[i]; i++) {
-        if (w[i] == '\r' && w[i + 1] == '\n') crlfs++;
+        if (w[i] == '\r' && w[i + 1] == '\n') { crlfs++; i++; }
         else if (w[i] == '\n') lfs++;
     }
     for (size_t i = 0; w[i]; i++) {
@@ -182,12 +216,13 @@ int doc_load(Doc *d, const wchar_t *path) {
     size_t len;
     char *data = read_file(path, &len);
     if (!data) {
+        DWORD error = GetLastError();
         char msg[1200];
         char *name = utf8(base_name(path));
         snprintf(msg, sizeof msg, T("无法打开“%s”。"), name);
         free(name);
         wchar_t err[512] = L"";
-        FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, GetLastError(), 0, err, 512, NULL);
+        FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, error, 0, err, 512, NULL);
         char *e = utf8(err);
         alert(d->hwnd, msg, e, T("好"), NULL, NULL);
         free(e);
@@ -196,8 +231,12 @@ int doc_load(Doc *d, const wchar_t *path) {
     wchar_t *text = decode_text(data, len, &d->crlf);
     free(data);
     wchar_t full[MAX_PATH * 2];
-    if (!GetFullPathNameW(path, MAX_PATH * 2, full, NULL)) wcsncpy(full, path, MAX_PATH * 2 - 1);
-    set_path(d, full);
+    DWORD resolved = GetFullPathNameW(path, _countof(full), full, NULL);
+    if (d->downloading) {
+        d->downloading = NULL; /* ignore the old completion after a document switch */
+        SendMessageW(d->editor, EM_SETREADONLY, FALSE, 0);
+    }
+    set_path(d, resolved && resolved < _countof(full) ? full : path);
     free(d->remote);
     d->remote = NULL;
     d->dirty = 0;
@@ -225,10 +264,11 @@ static int doc_write(Doc *d, const wchar_t *path) {
     char *u = utf8(w);
     free(w);
     int ok = write_file(path, u, strlen(u));
+    DWORD error = GetLastError();
     free(u);
     if (!ok) {
         wchar_t err[512] = L"";
-        FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, GetLastError(), 0, err, 512, NULL);
+        FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, error, 0, err, 512, NULL);
         char *e = utf8(err);
         alert(d->hwnd, T("无法存储文稿。"), e, T("好"), NULL, NULL);
         free(e);
@@ -240,7 +280,7 @@ static int doc_write(Doc *d, const wchar_t *path) {
     d->remote = NULL;
     d->dirty = 0;
     update_title(d);
-    recent_add(path, 0);
+    recent_add(d->path, 0);
     if (moved && d->wv) load_preview_shell(d);
     if (moved && d->folder) {
         rescan_folder(d);
@@ -290,6 +330,7 @@ wchar_t *save_dialog(Doc *d, const char *ext, int kind) {
 
 /* Save; a document without a local file (untitled, or downloaded) asks where. */
 int doc_save(Doc *d, int save_as) {
+    if (d->downloading) { MessageBeep(MB_OK); return 0; }
     if (d->path && !save_as) return doc_write(d, d->path);
     wchar_t *p = save_dialog(d, "md", 0);
     if (!p) return 0;
@@ -335,7 +376,8 @@ static void bring_front(Doc *d) {
    is empty, or in a new window. */
 void open_path(Doc *from, const wchar_t *path) {
     wchar_t full[MAX_PATH * 2];
-    if (!GetFullPathNameW(path, MAX_PATH * 2, full, NULL)) return;
+    DWORD resolved = GetFullPathNameW(path, _countof(full), full, NULL);
+    if (!resolved || resolved >= _countof(full)) return;
     Doc *d = doc_with_path(full);
     if (d) {
         bring_front(d);
@@ -362,8 +404,10 @@ static void open_in_window(Doc *d, const wchar_t *path) {
         bring_front(other);
         return;
     }
-    if (!confirm_close(d)) return;
-    doc_load(d, path);
+    /* Saving from the prompt can rebuild the tree and free its paths. */
+    wchar_t *target = wdup(path);
+    if (target && confirm_close(d)) doc_load(d, target);
+    free(target);
 }
 
 /* ------------------------------------------------------------------ */
@@ -736,10 +780,14 @@ static void tree_menu(Doc *d, POINT screen) {
         MI(CMD_FILES_TRASH, T("移到回收站"));
     }
 #undef MI
+    /* The popup runs a nested message loop, including folder rescans. */
+    wchar_t *target = n ? wdup(n->path) : NULL;
     int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, 0, d->hwnd, NULL);
     DestroyMenu(m);
-    if (cmd == CMD_OPEN && n) open_in_window(d, n->path);
-    else if (cmd) files_command(d, cmd);
+    if (cmd == CMD_OPEN) {
+        if (target) open_in_window(d, target);
+    } else if (cmd) files_command(d, cmd);
+    free(target);
 }
 
 static int g_renaming;
@@ -774,9 +822,7 @@ LRESULT sidebar_notify(Doc *d, NMHDR *nm) {
             return 1;
         }
         TreeView_SelectItem(d->tree, it);
-        wchar_t *p = wdup(n->path);
-        open_in_window(d, p);
-        free(p);
+        open_in_window(d, n->path);
         return 1;
     }
     case NM_RCLICK: {
@@ -789,9 +835,7 @@ LRESULT sidebar_notify(Doc *d, NMHDR *nm) {
         NMTVKEYDOWN *kd = (NMTVKEYDOWN *)nm;
         FNode *n = item_node(d, TreeView_GetSelection(d->tree));
         if (kd->wVKey == VK_RETURN && n && !n->is_dir) {
-            wchar_t *p = wdup(n->path);
-            open_in_window(d, p);
-            free(p);
+            open_in_window(d, n->path);
         } else if (kd->wVKey == VK_F2 && n) {
             files_command(d, CMD_FILES_RENAME);
         } else if (kd->wVKey == VK_DELETE && n) {
@@ -1012,7 +1056,7 @@ static char *parse_remote(const char *text) {
     return raw_url(buf);
 }
 
-typedef struct {
+typedef struct Download {
     Doc *d;
     HWND hwnd;
     char *url;
@@ -1021,6 +1065,38 @@ typedef struct {
     long status;
     int error; /* 0 ok, 1 network, 2 http status, 3 too large, 4 not text */
 } Download;
+
+/* A premature disconnect can look like a successful EOF to WinHTTP.
+   Check the declared size when present. Chunked and automatically
+   decompressed responses may have no Content-Length. */
+static int read_download(HINTERNET request, Buf *body) {
+    const size_t limit = 20u * 1024 * 1024;
+    wchar_t length[32];
+    DWORD size = sizeof length;
+    size_t expected = 0;
+    BOOL known = WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX,
+                                     length, &size, WINHTTP_NO_HEADER_INDEX);
+    if (known) {
+        if (!length[0]) return 1;
+        for (const wchar_t *p = length; *p; p++) {
+            if (*p < L'0' || *p > L'9') return 1;
+            expected = expected * 10 + (*p - L'0');
+            if (expected > limit) return 3;
+        }
+    } else if (GetLastError() != ERROR_WINHTTP_HEADER_NOT_FOUND) return 1;
+
+    for (;;) {
+        DWORD got = 0;
+        buf_reserve(body, 16384 + 1);
+        if (!WinHttpReadData(request, body->data + body->len, 16384, &got)) return 1;
+        if (!got) break;
+        body->len += got;
+        if (body->len > limit) return 3;
+    }
+    if (known && body->len != expected) return 1;
+    if (body->len && memchr(body->data, 0, body->len < 8192 ? body->len : 8192)) return 4;
+    return 0;
+}
 
 static DWORD WINAPI download_thread(void *arg) {
     Download *dl = arg;
@@ -1052,27 +1128,17 @@ static DWORD WINAPI download_thread(void *arg) {
             WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &code, &sz,
                                 WINHTTP_NO_HEADER_INDEX);
             dl->status = (long)code;
-            if (code < 200 || code >= 300) dl->error = 2;
+            /* We never send a Range request. A 206 is not a complete document. */
+            if (code < 200 || code >= 300 || code == 206) dl->error = 2;
             else {
                 Buf b;
                 buf_init(&b);
-                DWORD avail = 0, got = 0;
-                dl->error = 0;
-                while (WinHttpQueryDataAvailable(r, &avail) && avail) {
-                    if (b.len + avail > 20u * 1024 * 1024) {
-                        dl->error = 3;
-                        break;
-                    }
-                    buf_reserve(&b, avail + 1);
-                    if (!WinHttpReadData(r, b.data + b.len, avail, &got)) {
-                        dl->error = 1;
-                        break;
-                    }
-                    b.len += got;
+                dl->error = read_download(r, &b);
+                if (!dl->error) {
+                    dl->len = b.len;
+                    dl->data = buf_detach(&b);
                 }
-                if (!dl->error && b.len && memchr(b.data, 0, b.len < 8192 ? b.len : 8192)) dl->error = 4;
-                dl->len = b.len;
-                dl->data = buf_detach(&b);
+                buf_free(&b);
             }
         }
     }
@@ -1091,8 +1157,9 @@ static DWORD WINAPI download_thread(void *arg) {
 void download_message(LPARAM lp) {
     Download *dl = (Download *)lp;
     Doc *d = dl->d;
-    if (doc_alive(d)) {
-        d->downloading = 0;
+    if (doc_alive(d) && d->downloading == dl) {
+        d->downloading = NULL;
+        SendMessageW(d->editor, EM_SETREADONLY, FALSE, 0);
         InvalidateRect(d->hwnd, &d->r_status, FALSE);
         if (dl->error) {
             char msg[1200], info[256];
@@ -1104,6 +1171,8 @@ void download_message(LPARAM lp) {
             alert(d->hwnd, msg, info[0] ? info : NULL, T("好"), NULL, NULL);
             if (doc_empty(d) && d->next) DestroyWindow(d->hwnd);
         } else {
+            /* Preserve any intervening edits, including programmatic insertions. */
+            if (!doc_empty(d)) d = doc_new();
             wchar_t *text = decode_text(dl->data ? dl->data : "", dl->len, &d->crlf);
             free(d->path);
             d->path = NULL;
@@ -1129,14 +1198,19 @@ void open_remote(Doc *from, const char *url) {
             return;
         }
     Doc *d = from && doc_empty(from) ? from : doc_new();
-    d->downloading = 1;
-    InvalidateRect(d->hwnd, NULL, FALSE);
     Download *dl = calloc(1, sizeof *dl);
     dl->d = d;
     dl->hwnd = d->hwnd;
     dl->url = _strdup(url);
+    d->downloading = dl;
+    SendMessageW(d->editor, EM_SETREADONLY, TRUE, 0);
+    InvalidateRect(d->hwnd, NULL, FALSE);
     HANDLE t = CreateThread(NULL, 0, download_thread, dl, 0, NULL);
     if (t) CloseHandle(t);
+    else {
+        dl->error = 1;
+        download_message((LPARAM)dl);
+    }
 }
 
 void open_url_dialog(Doc *d) {

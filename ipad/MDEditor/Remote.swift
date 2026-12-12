@@ -52,11 +52,8 @@ enum RemoteOpener {
         if Handoff.shared.bringForward(url, line: line, from: scene) { return }
         guard let scene else { return }
         Handoff.shared.showLine(line, when: url)
-        var host: UIViewController?
-        let view = RemoteView(url: url) { host?.dismiss(animated: true) }
-        let vc = UIHostingController(rootView: view)
+        let vc = UIHostingController(rootView: RemoteView(url: url))
         vc.modalPresentationStyle = .fullScreen
-        host = vc
         Handoff.shared.present(vc, in: scene)
     }
 }
@@ -87,11 +84,16 @@ extension RemoteOpener {
 /// A Markdown file from the web, downloaded and shown like a document.
 struct RemoteView: View {
     let url: URL
-    let close: () -> Void
+    @Environment(\.dismiss) private var dismiss
 
     @State private var document = MarkdownDocument()
     @State private var state = Load.loading
+    @State private var savedText = ""
+    @State private var exportCopy: MarkdownDocument?
     @State private var saving = false
+    @State private var confirmClose = false
+    @State private var afterClose: (() -> Void)?
+    @State private var saveError: String?
 
     private enum Load: Equatable {
         case loading, loaded, failed(String)
@@ -106,14 +108,61 @@ struct RemoteView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(L("完成"), action: close)
+                        Button(L("完成")) { requestClose() }
                     }
                 }
                 .toolbar(state == .loaded ? .hidden : .automatic, for: .navigationBar)
         }
-        .fileExporter(isPresented: $saving, document: document, contentType: .markdown,
-                      defaultFilename: (RemoteLinks.name(url) as NSString).deletingPathExtension) { _ in }
+        .alert(L("是否要存储对“%s”所做的更改？").replacingOccurrences(of: "%s", with: RemoteLinks.name(url)),
+               isPresented: $confirmClose) {
+            Button(L("存储为…")) { save() }
+            Button(L("不存储"), role: .destructive) { finishClose() }
+            Button(L("取消"), role: .cancel) { afterClose = nil }
+        } message: {
+            Text(L("如果不存储，你的更改将会丢失。"))
+        }
+        .fileExporter(isPresented: $saving, document: exportCopy, contentTypes: [.markdown],
+                      defaultFilename: (RemoteLinks.name(url) as NSString).deletingPathExtension) { result in
+            defer { exportCopy = nil }
+            switch result {
+            case .success:
+                guard let exportCopy else { afterClose = nil; return }
+                savedText = exportCopy.text
+                if afterClose != nil && document.text.utf8.elementsEqual(savedText.utf8) { finishClose() }
+                else { afterClose = nil }
+            case .failure(let error):
+                afterClose = nil
+                saveError = error.localizedDescription
+            }
+        } onCancellation: {
+            afterClose = nil
+            exportCopy = nil
+        }
+        .alert(L("无法存储文稿。"), isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
+            Button(L("好"), role: .cancel) {}
+        } message: {
+            Text(saveError ?? "")
+        }
         .task { await load() }
+    }
+
+    private func requestClose(then next: @escaping () -> Void = {}) {
+        guard exportCopy == nil, !confirmClose else { return }
+        afterClose = next
+        if document.text.utf8.elementsEqual(savedText.utf8) { finishClose() }
+        else { confirmClose = true }
+    }
+
+    private func finishClose() {
+        let next = afterClose
+        afterClose = nil
+        dismiss()
+        next?()
+    }
+
+    private func save() {
+        exportCopy = document
+        saving = true
     }
 
     @ViewBuilder
@@ -129,10 +178,11 @@ struct RemoteView: View {
             } description: {
                 Text(why)
             } actions: {
-                Button(L("好"), action: close)
+                Button(L("好")) { dismiss() }
             }
         case .loaded:
-            DocumentView(document: $document, remoteURL: url, saveCopy: { saving = true }, close: close)
+            DocumentView(document: $document, remoteURL: url, saveCopy: save,
+                         close: { requestClose() }, closeForHandoff: requestClose)
         }
     }
 
@@ -149,6 +199,7 @@ struct RemoteView: View {
                 state = .failed(L("这不是文本文件。"))
             } else if let text = try? MarkdownDocument.decode(data) {
                 document = MarkdownDocument(text: text)
+                savedText = text
                 state = .loaded
             } else {
                 state = .failed(L("这不是文本文件。"))

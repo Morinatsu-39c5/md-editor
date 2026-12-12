@@ -636,6 +636,8 @@ static void init_menu(Doc *d, HMENU m) {
     check(m, CMD_ITALIC, format_state(d, HL_EMPH));
     check(m, CMD_STRIKE, format_state(d, HL_STRIKE));
     check(m, CMD_CODE, format_state(d, HL_CODE));
+    enable(m, CMD_SAVE, !d->downloading);
+    enable(m, CMD_SAVE_AS, !d->downloading);
     enable(m, CMD_REVERT, d->path && d->dirty);
     enable(m, CMD_UNDO, (BOOL)SendMessageW(d->editor, EM_CANUNDO, 0, 0));
     enable(m, CMD_REDO, (BOOL)SendMessageW(d->editor, EM_CANREDO, 0, 0));
@@ -1982,6 +1984,8 @@ static LRESULT CALLBACK win_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (d->len >= 300000) highlight(d, 0);
             render_doc(d);
+        } else if (wp == TIMER_FIND_PAINT) {
+            find_repaint(d);
         } else if (wp == TIMER_SELSYNC) {
             KillTimer(h, TIMER_SELSYNC);
             if (d->mode == MODE_SPLIT) push_selection(d);

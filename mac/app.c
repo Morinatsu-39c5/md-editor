@@ -129,6 +129,7 @@ struct FNode {
 
 typedef struct {
     int active, hover, pressed; /* row indices, -1 = none */
+    int first_click; /* track activation clicks until mouseUp */
 } RowState;
 
 struct FSpan {
@@ -170,7 +171,7 @@ struct Doc {
     id storage; /* not retained by the text view; kept alive for the app's lifetime */
     id path; /* NSString (retained) or nil when untitled */
     id remote; /* NSString URL a document was downloaded from (until it is saved locally), or nil */
-    int downloading;
+    id downloading; /* retained NSURLSessionDataTask, also identifies the current request */
     char *html;
     MdHeading *heads;
     int nheads;
@@ -203,6 +204,7 @@ struct Doc {
     id find_bar, find_field, repl_field, find_count, find_opt[3], repl_btns[2];
     int find_shown, find_replace; /* bar visible / replace row visible */
     NSRange *hits;                /* matches in the source */
+    id regex_matches;             /* nonempty NSTextCheckingResults in hits order */
     long nhits, hit;              /* count, current (-1 = none) */
     int find_bad;                 /* the regular expression does not compile */
     id activity;                  /* Handoff (iCloud Drive files only), or nil */
@@ -843,6 +845,21 @@ static long editor_top_line(Doc *d, double offset, double *frac, long *total, in
     return line;
 }
 
+static CGRect scroll_target_rect(Doc *d, long line) {
+    id tv = d->tv;
+    if (d->live_resize) return line_rect(d, line);
+    unsigned long loc = doc_line_start(d, line);
+    id lm = send(tv, "layoutManager");
+    MSG(void, NSRange)(lm, S("ensureLayoutForCharacterRange:"), (NSRange){0, loc + 1 <= slen(send(tv, "string")) ? loc + 1 : loc});
+    CGRect r = line_rect(d, line);
+    /* Non-contiguous layout can leave the document height at the end
+       of the heading. Lay out the viewport too, before AppKit clamps y. */
+    CGRect page = getRect(tv, "visibleRect");
+    page.origin.y = r.origin.y;
+    MSG(void, CGRect, id)(lm, S("ensureLayoutForBoundingRect:inTextContainer:"), page, send(tv, "textContainer"));
+    return line_rect(d, line);
+}
+
 /* Scroll the editor so that fractional source line `fline` is at the top
    (preview → editor sync). */
 static void scroll_editor_to(Doc *d, double fline, int bottom) {
@@ -858,7 +875,7 @@ static void scroll_editor_to(Doc *d, double fline, int bottom) {
         if (line >= d->nls) line = d->nls - 1;
         double frac = fline - (double)line;
         if (frac < 0) frac = 0;
-        CGRect r = line_rect(d, line);
+        CGRect r = scroll_target_rect(d, line);
         CGPoint org = MSG(CGPoint)(tv, S("textContainerOrigin"));
         y = r.origin.y + frac * r.size.height + org.y;
     }
@@ -945,16 +962,13 @@ static void go_to_line(Doc *d, long line) {
     unsigned long loc = doc_line_start(d, line);
     MSG(void, NSRange)(tv, S("setSelectedRange:"), (NSRange){loc, 0});
     if (d->mode != MODE_PREVIEW) {
-        id lm = send(tv, "layoutManager"), tc = send(tv, "textContainer");
-        MSG(void, NSRange)(lm, S("ensureLayoutForCharacterRange:"), (NSRange){0, loc + 1 <= slen(send(tv, "string")) ? loc + 1 : loc});
-        NSRange gr = MSG(NSRange, NSRange, void *)(lm, S("glyphRangeForCharacterRange:actualCharacterRange:"),
-                                                   (NSRange){loc, 0}, NULL);
-        CGRect r = MSG_STRET(CGRect, NSRange, id)(lm, S("boundingRectForGlyphRange:inTextContainer:"), gr, tc);
+        CGRect r = scroll_target_rect(d, line);
         CGPoint org = MSG(CGPoint)(tv, S("textContainerOrigin"));
         MSG(void, CGPoint)(tv, S("scrollPoint:"), (CGPoint){0, r.origin.y + org.y - 8 > 0 ? r.origin.y + org.y - 8 : 0});
         send1(d->window, "makeFirstResponder:", tv);
     }
     if (d->loaded) preview_to(d, (double)line, 0);
+    set_active_heading(d, heading_for_line(d, line, 0));
 }
 
 /* ------------------------------------------------------------------ */
@@ -1037,6 +1051,7 @@ static void apply_layout(Doc *d) {
     sendB(d->split, "setNeedsDisplay:", YES);
     if (d->seg) sendL(d->seg, "setSelectedSegment:", d->mode);
     send1(d->window, "makeFirstResponder:", e ? d->tv : d->web);
+    send(d->split, "layoutSubtreeIfNeeded");
     if (had_e || had_p) {
         if (e) scroll_editor_to(d, etop, ebottom);
         if (p && d->loaded) preview_to(d, ptop, pbottom);
@@ -1268,9 +1283,12 @@ static void line_op(Doc *d, LineOp op, int level) {
     if (trailing_nl) blk[--bl] = 0;
 
     /* split into lines */
-    char *lines[4096];
+    size_t count = 1;
+    for (size_t i = 0; i < bl; i++) count += blk[i] == '\n';
+    char **lines = malloc(count * sizeof *lines);
+    if (!lines) { free(blk); NSBeep(); return; }
     int n = 0;
-    for (char *p = blk; n < 4096;) {
+    for (char *p = blk;;) {
         lines[n++] = p;
         char *nl = strchr(p, '\n');
         if (!nl) break;
@@ -1369,6 +1387,7 @@ static void line_op(Doc *d, LineOp op, int level) {
         set_sel(d, (NSRange){lr.location, out_len});
     }
     buf_free(&o);
+    free(lines);
     free(blk);
 }
 
@@ -1446,6 +1465,8 @@ static void schedule_render(Doc *d, double delay) {
     MSG(void, SEL, id, double)(d->ctrl, S("performSelector:withObject:afterDelay:"), S("renderTimer:"), nil, delay);
 }
 
+static void find_compute(Doc *d);
+
 static void set_text(Doc *d, id text) {
     send1(d->tv, "setString:", text);
     d->ls_valid = 0;
@@ -1454,6 +1475,7 @@ static void set_text(Doc *d, id text) {
     MSG(void, NSRange)(d->tv, S("scrollRangeToVisible:"), (NSRange){0, 0});
     highlight_doc(d);
     render_doc(d);
+    if (d->find_shown) find_compute(d);
 }
 
 static char *nfc(const char *s) {
@@ -1472,6 +1494,18 @@ static void set_path(Doc *d, id path) {
     handoff_update(d);
 }
 
+static void clear_remote(Doc *d) {
+    if (d->downloading) {
+        send(d->downloading, "cancel");
+        release(d->downloading);
+        d->downloading = nil;
+        sendB(d->tv, "setEditable:", YES);
+        d->has_goto = 0;
+    }
+    release(d->remote);
+    d->remote = nil;
+}
+
 static int doc_load(Doc *d, const char *path) {
     id p = NSS(path), err = nil;
     unsigned long enc = 0;
@@ -1484,6 +1518,7 @@ static int doc_load(Doc *d, const char *path) {
         run_alert(msg, err ? UTF8(send(err, "localizedDescription")) : NULL, T("好"), NULL, NULL);
         return 0;
     }
+    clear_remote(d);
     set_path(d, p);
     d->dirty = 0;
     if (d->loaded) load_preview_shell(d); /* new base directory */
@@ -1522,6 +1557,7 @@ static int doc_write(Doc *d, id path);
 
 /* Save; a document without a local file (untitled, or downloaded) asks where. */
 static int doc_save(Doc *d, int save_as) {
+    if (d->downloading) { NSBeep(); return 0; }
     id path = d->path;
     if (!path || save_as) {
         path = run_save_panel(d, "md", MD_EXTS);
@@ -1538,9 +1574,8 @@ static int doc_write(Doc *d, id path) {
         return 0;
     }
     int moved = !d->path || !str_eq(path, d->path);
+    clear_remote(d);
     set_path(d, path);
-    release(d->remote); /* from now on it is a local file */
-    d->remote = nil;
     d->dirty = 0;
     update_title(d);
     recent_add(path);
@@ -1892,7 +1927,7 @@ static Doc *doc_new(int show) {
     Doc *d = calloc(1, sizeof *d);
     static int counter;
     snprintf(d->tmp, sizeof d->tmp, "%smdeditor-%d-%d.html", UTF8(NSTemporaryDirectory()), (int)getpid(), ++counter);
-    d->head_rs = d->file_rs = (RowState){-1, -1, -1};
+    d->head_rs = d->file_rs = (RowState){-1, -1, -1, 0};
     d->ctrl = alloc_init("MDController");
     set_doc(d->ctrl, d);
     d->mode = (int)MSG(long, id)(defaults(), S("integerForKey:"), NSS("ViewMode"));
@@ -2075,6 +2110,7 @@ static Doc *doc_new(int show) {
 
 static void doc_destroy(Doc *d) {
     id ctrl = d->ctrl;
+    clear_remote(d);
     MSG(void, id)(C("NSObject"), S("cancelPreviousPerformRequestsWithTarget:"), ctrl);
     send1(send(C("NSNotificationCenter"), "defaultCenter"), "removeObserver:", ctrl);
     send1(send(send(d->web, "configuration"), "userContentController"), "removeScriptMessageHandlerForName:", NSS("md"));
@@ -2111,7 +2147,7 @@ static void doc_destroy(Doc *d) {
     free(d->heads);
     free(d->html);
     free(d->ls);
-    release(d->remote);
+    release(d->regex_matches);
     free(d->blines);
     free(d->hits);
     free(d->fsp);
@@ -2122,6 +2158,10 @@ static void doc_destroy(Doc *d) {
 
 static void open_folder(const char *cpath);
 static int in_folder(Doc *d, const char *path_nfc);
+
+static int doc_empty(Doc *d) {
+    return d && !d->path && !d->remote && !d->downloading && !d->dirty && !slen(text_of(d));
+}
 
 static void open_path(const char *cpath) {
     struct stat st;
@@ -2137,7 +2177,7 @@ static void open_path(const char *cpath) {
         }
     char *pn = nfc(UTF8(path));
     for (Doc *d = g_docs; d; d = d->next)
-        if (in_folder(d, pn) && !d->dirty) {
+        if (in_folder(d, pn) && !d->dirty && !d->downloading) {
             free(pn);
             send1(d->window, "makeKeyAndOrderFront:", nil);
             doc_load(d, UTF8(path));
@@ -2146,7 +2186,7 @@ static void open_path(const char *cpath) {
         }
     free(pn);
     Doc *d = key_doc();
-    if (!(d && !d->path && !d->dirty && slen(text_of(d)) == 0)) d = doc_new(1);
+    if (!doc_empty(d)) d = doc_new(1);
     else send1(d->window, "makeKeyAndOrderFront:", nil);
     doc_load(d, UTF8(path));
 }
@@ -2196,12 +2236,6 @@ static id parse_remote(const char *text) {
     return raw_url(url);
 }
 
-static int doc_alive(Doc *d) {
-    for (Doc *x = g_docs; x; x = x->next)
-        if (x == d) return 1;
-    return 0;
-}
-
 /* A failed download: say why in a sheet, then close the window it was opened in. */
 static void remote_failed(Doc *d, const char *why) {
     char msg[1200];
@@ -2210,8 +2244,9 @@ static void remote_failed(Doc *d, const char *why) {
     send1(a, "setMessageText:", NSS(msg));
     if (why) send1(a, "setInformativeText:", NSS(why));
     send1(a, "addButtonWithTitle:", NSS(T("好")));
+    id ctrl = d->ctrl;
     void (^done)(long) = ^(long r) {
-        if (doc_alive(d)) send(d->window, "close");
+        if (DOC(ctrl) == d && !d->path && d->remote && !d->dirty) send(d->window, "close");
         release(a);
     };
     MSG(void, id, void *)(a, S("beginSheetModalForWindow:completionHandler:"), d->window, (void *)done);
@@ -2220,7 +2255,8 @@ static void remote_failed(Doc *d, const char *why) {
 static void doc_show_line(Doc *d, double fline);
 
 static void remote_done(Doc *d, id data, id resp, id err) {
-    d->downloading = 0;
+    release(d->downloading);
+    d->downloading = nil;
     sendB(d->tv, "setEditable:", YES);
     long code = resp && MSG(BOOL, Class)(resp, S("isKindOfClass:"), objc_getClass("NSHTTPURLResponse")) ? getL(resp, "statusCode") : 200;
     char why[300];
@@ -2273,27 +2309,29 @@ static void open_remote(id url) {
             return;
         }
     Doc *d = key_doc();
-    if (!(d && !d->path && !d->remote && !d->dirty && !d->folder && slen(text_of(d)) == 0)) d = doc_new(1);
+    if (!doc_empty(d) || d->folder) d = doc_new(1);
     else send1(d->window, "makeKeyAndOrderFront:", nil);
     d->remote = send(key, "retain");
-    d->downloading = 1;
     sendB(d->tv, "setEditable:", NO);
     update_title(d);
     send1(d->status, "setStringValue:", NSS(T("正在下载…")));
     id req = MSG(id, id, unsigned long, double)(C("NSURLRequest"), S("requestWithURL:cachePolicy:timeoutInterval:"), url,
                                                 1 /* ignore the local cache */, 30);
+    id ctrl = d->ctrl;
+    __block id task = nil;
     void (^handler)(id, id, id) = ^(id data, id resp, id err) {
         send(data, "retain");
         send(resp, "retain");
         send(err, "retain");
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (doc_alive(d) && d->remote && str_eq(d->remote, key)) remote_done(d, data, resp, err);
+            if (DOC(ctrl) == d && d->downloading == task) remote_done(d, data, resp, err);
             release(data);
             release(resp);
             release(err);
         });
     };
-    id task = MSG(id, id, void *)(send(C("NSURLSession"), "sharedSession"), S("dataTaskWithRequest:completionHandler:"), req, (void *)handler);
+    task = MSG(id, id, void *)(send(C("NSURLSession"), "sharedSession"), S("dataTaskWithRequest:completionHandler:"), req, (void *)handler);
+    d->downloading = send(task, "retain");
     send(task, "resume");
 }
 
@@ -2348,7 +2386,7 @@ static void open_folder(const char *path) {
             return;
         }
     Doc *d = key_doc();
-    if (!(d && !d->folder && !d->path && !d->dirty && slen(text_of(d)) == 0)) d = doc_new(1);
+    if (!doc_empty(d) || d->folder) d = doc_new(1);
     else send1(d->window, "makeKeyAndOrderFront:", nil);
     set_folder(d, UTF8(p));
     for (int i = 0; d->root && i < d->root->nkids; i++) {
@@ -2368,8 +2406,11 @@ static void open_in_window(Doc *d, const char *path) {
             send1(o->window, "makeKeyAndOrderFront:", nil);
             return;
         }
-    if (d->dirty && !confirm_close(d)) return;
-    if (doc_load(d, path)) reveal_current(d);
+    /* Saving can rebuild the folder tree and free the original node. */
+    char *target = strdup(path);
+    if (d->dirty && !confirm_close(d)) { free(target); return; }
+    if (doc_load(d, target)) reveal_current(d);
+    free(target);
     sendB(d->tree, "setNeedsDisplay:", YES);
     if (d->mode != MODE_PREVIEW) send1(d->window, "makeFirstResponder:", d->tv);
 }
@@ -2442,12 +2483,16 @@ static id ctrl_treeValue(id self, SEL _cmd, id ov, id col, id item) {
 static BOOL ctrl_treeShouldSelect(id self, SEL _cmd, id ov, id item) { return NO; }
 static BOOL ctrl_treeShouldEdit(id self, SEL _cmd, id ov, id col, id item) { return NO; }
 
-static void ctrl_treeClicked(id self, SEL _cmd, id sender) {
-    DOC_OR_RETURN();
-    FNode *n = node_at_row(d, getL(d->tree, "clickedRow"));
+static void open_tree_row(Doc *d, long row) {
+    FNode *n = node_at_row(d, row);
     if (!n) return;
     if (n->is_dir) send1(d->tree, is_expanded(d, n) ? "collapseItem:" : "expandItem:", n->item);
     else open_in_window(d, n->path);
+}
+
+static void ctrl_treeClicked(id self, SEL _cmd, id sender) {
+    DOC_OR_RETURN();
+    open_tree_row(d, getL(d->tree, "clickedRow"));
 }
 
 static void ctrl_rescanTimer(id self, SEL _cmd, id arg) {
@@ -2976,10 +3021,7 @@ static BOOL ctrl_shouldSelectRow(id self, SEL _cmd, id table, long row) { return
 static void ctrl_outlineClicked(id self, SEL _cmd, id sender) {
     DOC_OR_RETURN();
     long row = getL(d->table, "clickedRow");
-    if (row >= 0 && row < d->nheads) {
-        go_to_line(d, d->heads[row].line);
-        set_active_heading(d, (int)row);
-    }
+    if (row >= 0 && row < d->nheads) go_to_line(d, d->heads[row].line);
 }
 
 static void ctrl_editorScrolled(id self, SEL _cmd, id note) {
@@ -3088,14 +3130,13 @@ static void open_link(Doc *d, id href) {
 
 static void toggle_task(Doc *d, long line) {
     id s = text_of(d);
+    ensure_lines(d);
+    if (line < 0 || line >= d->nls) return;
     unsigned long ls = doc_line_start(d, line);
     NSRange lr = MSG(NSRange, NSRange)(s, S("lineRangeForRange:"), (NSRange){ls, 0});
     const char *u = UTF8(substr(s, lr));
-    int p = 0;
-    while (u[p] == ' ' || u[p] == '>') p++;
-    int kind = 0, ml = list_marker_len(u + p, &kind);
-    if (!ml || kind != LINE_TASK) return;
-    int box = p + ml - 3; /* the char inside [ ] — the prefix is ASCII so bytes == UTF-16 units */
+    int box = md_task_offset(u);
+    if (box < 0) return;
     replace_text(d, (NSRange){lr.location + (unsigned long)box, 1}, NSS(u[box] == ' ' ? "x" : " "));
 }
 
@@ -3759,6 +3800,9 @@ static void find_push_preview(Doc *d) {
 /* Recompute the matches. The current one becomes the first at or after `from`
    (-1: the one holding the caret, without moving anything). */
 static void find_compute(Doc *d) {
+    MSG(void, id, SEL, id)(C("NSObject"), S("cancelPreviousPerformRequestsWithTarget:selector:object:"), d->ctrl, S("findRefresh:"), nil);
+    release(d->regex_matches);
+    d->regex_matches = nil;
     id lm = send(d->tv, "layoutManager"), text = text_of(d);
     unsigned long len = slen(text);
     MSG(void, id, NSRange)(lm, S("removeTemporaryAttribute:forCharacterRange:"), NSBackgroundColorAttributeName, (NSRange){0, len});
@@ -3768,12 +3812,14 @@ static void find_compute(Doc *d) {
     if (re) {
         id ms = MSG(id, id, unsigned long, NSRange)(re, S("matchesInString:options:range:"), text, 0, (NSRange){0, len});
         unsigned long n = acount(ms);
+        if (find_opt_on(d, FIND_REGEX)) d->regex_matches = alloc_init("NSMutableArray");
         d->hits = realloc(d->hits, sizeof *d->hits * (n + 1));
         id hl = with_alpha(color("findHighlightColor"), 0.45);
         for (unsigned long i = 0; i < n; i++) {
             NSRange r = MSG(NSRange)(aget(ms, i), S("range"));
             if (!r.length) continue; /* e.g. ^ or a* */
             d->hits[d->nhits++] = r;
+            send1(d->regex_matches, "addObject:", aget(ms, i));
             MSG(void, id, id, NSRange)(lm, S("addTemporaryAttribute:value:forCharacterRange:"), NSBackgroundColorAttributeName, hl, r);
         }
     }
@@ -3964,11 +4010,12 @@ static void find_step(Doc *d, int dir) {
 }
 
 /* the replacement for match r ($1 … in regular-expression mode, literal otherwise) */
-static id find_replacement(Doc *d, id re, NSRange r) {
+static id find_replacement(Doc *d, long i) {
     id tmpl = send(d->repl_field, "stringValue");
-    if (!find_opt_on(d, FIND_REGEX)) return tmpl;
-    id m = MSG(id, id, unsigned long, NSRange)(re, S("firstMatchInString:options:range:"), text_of(d), 4 /* anchored */, r);
-    if (!m) return tmpl;
+    if (!d->regex_matches) return tmpl;
+    /* Re-matching within just the hit loses lookaround and anchor context. */
+    id m = aget(d->regex_matches, (unsigned long)i);
+    id re = send(m, "regularExpression");
     return MSG(id, id, id, long, id)(re, S("replacementStringForResult:inString:offset:template:"), m, text_of(d), 0, tmpl);
 }
 
@@ -3979,12 +4026,12 @@ static void find_replace_one(Doc *d) {
         return;
     }
     NSRange sel = sel_range(d);
-    id re = find_regex(d);
-    if (!re || d->hit < 0 || d->hits[d->hit].location != sel.location || d->hits[d->hit].length != sel.length) {
+    if (d->hit < 0 || d->hits[d->hit].location != sel.location || d->hits[d->hit].length != sel.length) {
         find_step(d, 1);
         return;
     }
-    id rep = find_replacement(d, re, sel);
+    id rep = find_replacement(d, d->hit);
+    if (!rep) { NSBeep(); return; }
     replace_text(d, sel, rep);
     find_compute(d);
     find_select(d, find_index_from(d, sel.location + slen(rep)));
@@ -3993,9 +4040,8 @@ static void find_replace_one(Doc *d) {
 /* Replace every match as one undoable change. */
 static long find_replace_all(Doc *d) {
     if (!d->find_shown) show_find(d, 1);
-    id re = find_regex(d);
     find_compute(d);
-    if (!re || !d->nhits) {
+    if (!d->nhits) {
         NSBeep();
         return 0;
     }
@@ -4003,7 +4049,9 @@ static long find_replace_all(Doc *d) {
     id ranges = alloc_init("NSMutableArray"), reps = alloc_init("NSMutableArray");
     for (long i = 0; i < n; i++) {
         send1(ranges, "addObject:", MSG(id, NSRange)(C("NSValue"), S("valueWithRange:"), d->hits[i]));
-        send1(reps, "addObject:", find_replacement(d, re, d->hits[i]));
+        id rep = find_replacement(d, i);
+        if (!rep) { release(ranges); release(reps); NSBeep(); return 0; }
+        send1(reps, "addObject:", rep);
     }
     id tv = d->tv, ts = send(tv, "textStorage");
     send(tv, "breakUndoCoalescing");
@@ -4092,6 +4140,8 @@ static void ctrl_findRefresh(id self, SEL _cmd, id arg) {
 
 static void find_text_changed(Doc *d) {
     if (!d->find_shown) return;
+    d->hit = -1;
+    d->nhits = 0; /* never navigate or replace with pre-edit ranges during debounce */
     MSG(void, id, SEL, id)(C("NSObject"), S("cancelPreviousPerformRequestsWithTarget:selector:object:"), d->ctrl, S("findRefresh:"), nil);
     MSG(void, SEL, id, double)(d->ctrl, S("performSelector:withObject:afterDelay:"), S("findRefresh:"), nil, 0.15);
 }
@@ -4676,6 +4726,10 @@ static void ot_mouseDown(id self, SEL _cmd, id ev) {
     if (rs) {
         rs->pressed = (int)row_at_event(self, ev);
         send(self, "display"); /* show the pressed state before tracking starts */
+        /* NSTableView may consume the first click just to activate the
+           window, even with acceptsFirstMouse:. Track that click here. */
+        rs->first_click = rs->pressed >= 0 && !getB(d->window, "isKeyWindow");
+        if (rs->first_click) return;
     }
     struct objc_super sup = {self, row_super(self)};
     SUPER(void, id)(&sup, _cmd, ev); /* tracks until mouse-up, then sends the action */
@@ -4683,6 +4737,23 @@ static void ot_mouseDown(id self, SEL _cmd, id ev) {
         rs->pressed = -1;
         sendB(self, "setNeedsDisplay:", YES);
     }
+}
+
+static void ot_mouseUp(id self, SEL _cmd, id ev) {
+    Doc *d;
+    RowState *rs = row_state(self, &d);
+    if (!rs || !rs->first_click) {
+        struct objc_super sup = {self, row_super(self)};
+        SUPER(void, id)(&sup, _cmd, ev);
+        return;
+    }
+    long row = rs->pressed;
+    rs->first_click = 0;
+    rs->pressed = -1;
+    sendB(self, "setNeedsDisplay:", YES);
+    if (row < 0 || row_at_event(self, ev) != row) return;
+    if (self == d->tree) open_tree_row(d, row);
+    else if (row < d->nheads) go_to_line(d, d->heads[row].line);
 }
 
 /* ------------------------------------------------------------------ */
@@ -4740,7 +4811,7 @@ static void app_showSample(id self, SEL _cmd, id sender) {
         sample = read_resource("sample", "md");
     }
     Doc *d = key_doc();
-    if (!(d && !d->path && !d->dirty && slen(text_of(d)) == 0)) d = doc_new(1);
+    if (!doc_empty(d)) d = doc_new(1);
     set_text(d, NSS(sample));
     send1(d->window, "setTitle:", NSS(T("Markdown 语法示例")));
     free(sample);
@@ -5934,6 +6005,7 @@ static void register_classes(void) {
     add_method(ot, "mouseEntered:", ot_mouseEntered, "v@:@");
     add_method(ot, "mouseExited:", ot_mouseExited, "v@:@");
     add_method(ot, "mouseDown:", ot_mouseDown, "v@:@");
+    add_method(ot, "mouseUp:", ot_mouseUp, "v@:@");
     add_method(ot, "acceptsFirstMouse:", ot_acceptsFirstMouse, "B@:@");
     objc_registerClassPair(ot);
 
@@ -5949,6 +6021,7 @@ static void register_classes(void) {
     add_method(ft, "mouseEntered:", ot_mouseEntered, "v@:@");
     add_method(ft, "mouseExited:", ot_mouseExited, "v@:@");
     add_method(ft, "mouseDown:", ot_mouseDown, "v@:@");
+    add_method(ft, "mouseUp:", ot_mouseUp, "v@:@");
     add_method(ft, "acceptsFirstMouse:", ot_acceptsFirstMouse, "B@:@");
     objc_registerClassPair(ft);
     g_tree_cls = ft;

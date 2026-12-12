@@ -108,6 +108,7 @@ struct DocumentView: View {
     var saveCopy: (() -> Void)?
     /// Dismisses this presentation, returning to the browser or previous document.
     var close: () -> Void
+    var closeForHandoff: Handoff.CloseForSwitch?
     /// Shown by SampleView rather than from a file.
     var isSample = false
     @State private var mode: ViewMode = .preview
@@ -141,7 +142,7 @@ struct DocumentView: View {
             settings.applyTheme() // a new window starts without the override
             render()
             if let url = fileURL ?? remoteURL {
-                Handoff.shared.documentAppeared(url, sync: sync, close: close)
+                Handoff.shared.documentAppeared(url, sync: sync, close: closeForHandoff ?? { next in close(); next() })
                 advertiser.start(url, sync: sync)
             }
         }
@@ -152,7 +153,7 @@ struct DocumentView: View {
         .onChange(of: fileURL) { old, new in // renamed or moved
             if let old { Handoff.shared.documentDisappeared(old) }
             if let new {
-                Handoff.shared.documentAppeared(new, sync: sync, close: close)
+                Handoff.shared.documentAppeared(new, sync: sync, close: { next in close(); next() })
                 advertiser.start(new, sync: sync)
             } else {
                 advertiser.stop()

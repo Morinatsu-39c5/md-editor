@@ -69,6 +69,12 @@ check("shift-tab short indent", "  - a‸", "- a‸", backTab)
 check("shift-tab plain", "a‸", "a‸", backTab)
 check("tab lines", "⟨a\nb⟩", "⟨    a\n    b⟩", tab)
 check("tab keeps empty lines", "⟨a\n\nb⟩", "⟨    a\n\n    b⟩", tab)
+check("CRLF tab", "⟨first\r\nsecond⟩\r\nthird", "⟨    first\r\n    second⟩\r\nthird", tab)
+check("CRLF quote", "⟨first\r\nsecond⟩\r\nthird", "⟨> first\r\n> second⟩\r\nthird", op(.quote))
+check("CRLF exit", "- ‸\r\nnext", "‸\r\nnext", newline)
+check("CRLF continuation", "a\r\n- abc‸", "a\r\n- abc\r\n- ‸", newline)
+check("mixed endings", "⟨a\r\nb\nc⟩", "⟨    a\r\n    b\n    c⟩", tab)
+check("CRLF block", "a‸\r\nnext", "# a‸\r\nnext", op(.heading(1)))
 
 // Inline wrapping
 check("bold", "x ⟨word⟩ y", "x **⟨word⟩** y", bold)
@@ -271,6 +277,10 @@ expectPath("url: github page → raw",
            "https://raw.githubusercontent.com/user/repo/main/docs/README.md")
 expectPath("url: github other page kept", RemoteLinks.parse("https://github.com/user/repo/tree/main/docs")?.absoluteString,
            "https://github.com/user/repo/tree/main/docs")
+expectPath("url: github blob owner", RemoteLinks.parse("https://github.com/blob/repo/blob/main/a%20b.md")?.absoluteString,
+           "https://raw.githubusercontent.com/blob/repo/main/a%20b.md")
+expectPath("url: github incomplete path", RemoteLinks.parse("https://github.com/blob/repo")?.absoluteString,
+           "https://github.com/blob/repo")
 expectPath("url: gitlab page → raw", RemoteLinks.parse("https://gitlab.com/g/p/-/blob/main/a.md")?.absoluteString,
            "https://gitlab.com/g/p/-/raw/main/a.md")
 expectPath("url: markdown ext", RemoteLinks.isMarkdown("/x/Notes.MarkDown") ? "yes" : "no", "yes")

@@ -75,15 +75,20 @@ typedef struct {
 } Note;
 
 typedef struct {
+    const char *id; /* owned by the heading block */
+    int next_suffix;
+} Slug;
+
+typedef struct {
     int flags;
     Ref *refs;
     int nrefs, caprefs;
     Note *notes;
     int nnotes, capnotes;
-    int note_count;
+    int note_count, collecting_headings;
     MdHeading *heads;
     int nheads, capheads;
-    char **slugs;
+    Slug *slugs;
     int nslugs, capslugs;
     int depth, idepth;
 } Parser;
@@ -288,10 +293,25 @@ static int is_cjk_text(unsigned cp) {
            (cp >= 0x20000 && cp <= 0x323AF);
 }
 
-static int slug_used(Parser *P, const char *s) {
-    for (int i = 0; i < P->nslugs; i++)
-        if (!strcmp(P->slugs[i], s)) return 1;
-    return 0;
+static Slug *slug_slot(Parser *P, const char *id) {
+    unsigned hash = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)id; *p; p++)
+        hash = (hash ^ *p) * 16777619u;
+    unsigned mask = (unsigned)P->capslugs - 1;
+    unsigned i = hash & mask;
+    while (P->slugs[i].id && strcmp(P->slugs[i].id, id)) i = (i + 1) & mask;
+    return &P->slugs[i];
+}
+
+static void reserve_slug(Parser *P) {
+    if (P->nslugs < P->capslugs / 2) return;
+    Slug *old = P->slugs;
+    int cap = P->capslugs;
+    P->capslugs = cap ? 2 * cap : 32;
+    P->slugs = calloc((size_t)P->capslugs, sizeof *P->slugs);
+    for (int i = 0; i < cap; i++)
+        if (old[i].id) *slug_slot(P, old[i].id) = old[i];
+    free(old);
 }
 
 /* GitHub-style anchor ids, de-duplicated with -1, -2 ... */
@@ -314,18 +334,17 @@ static char *make_slug(Parser *P, const char *plain) {
         remaining -= n;
     }
     if (b.len == 0) buf_puts(&b, "section");
-    char *base = buf_detach(&b);
-    char *slug = strdup(base);
-    for (int k = 1; slug_used(P, slug); k++) {
-        free(slug);
-        Buf t;
-        buf_init(&t);
-        buf_printf(&t, "%s-%d", base, k);
-        slug = buf_detach(&t);
+    reserve_slug(P);
+    Slug *base = slug_slot(P, buf_cstr(&b)), *slot = base;
+    size_t len = b.len;
+    while (slot->id) {
+        b.len = len;
+        buf_printf(&b, "-%d", base->next_suffix++);
+        slot = slug_slot(P, buf_cstr(&b));
     }
-    free(base);
-    GROW(P->slugs, P->nslugs, P->capslugs);
-    P->slugs[P->nslugs++] = strdup(slug);
+    char *slug = buf_detach(&b);
+    *slot = (Slug){slug, 1};
+    P->nslugs++;
     return slug;
 }
 
@@ -512,9 +531,10 @@ static int parse_marker(const Line *l, Marker *m) {
         m->start = (int)v;
         p = d + 1;
     }
-    if (p < tl && t[p] != ' ') return 0;
+    /* The renderer expands leading tabs. The editor uses the raw line. */
+    if (p < tl && t[p] != ' ' && t[p] != '\t') return 0;
     int sp = 0;
-    while (p + sp < tl && t[p + sp] == ' ') sp++;
+    while (p + sp < tl && (t[p + sp] == ' ' || t[p + sp] == '\t')) sp++;
     if (p + sp >= tl) {
         m->empty = 1;
         m->col = ind + p + 1;
@@ -808,6 +828,22 @@ static int parse_html(Line *L, int n, int i, int type, Block *parent) {
     return j;
 }
 
+static int task_box(const char *s, int n) {
+    return n >= 3 && s[0] == '[' && s[2] == ']' &&
+           (s[1] == ' ' || s[1] == 'x' || s[1] == 'X') && (n == 3 || s[3] == ' ');
+}
+
+int md_task_offset(const char *line) {
+    const char *end = line + strcspn(line, "\r\n");
+    const char *p = line;
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '>')) p++;
+    Line l = {p, (int)(end - p), 0};
+    Marker m;
+    if (!parse_marker(&l, &m) || m.empty) return -1;
+    p += m.col;
+    return task_box(p, (int)(end - p)) ? (int)(p - line) + 1 : -1;
+}
+
 static int parse_list(Parser *P, Line *L, int n, int i, Block *parent) {
     Marker first;
     parse_marker(&L[i], &first);
@@ -858,8 +894,7 @@ static int parse_list(Parser *P, Line *L, int n, int i, Block *parent) {
 
         /* task list item */
         Line *h = &sub[0];
-        if (h->len >= 3 && h->s[0] == '[' && h->s[2] == ']' &&
-            (h->s[1] == ' ' || h->s[1] == 'x' || h->s[1] == 'X') && (h->len == 3 || h->s[3] == ' ')) {
+        if (task_box(h->s, h->len)) {
             item->task = h->s[1] == ' ' ? 1 : 2;
             int skip = h->len > 3 ? 4 : 3;
             h->s += skip;
@@ -1285,6 +1320,8 @@ static int try_footnote_ref(Parser *P, const char *s, int n, int i, Buf *b) {
     Note *nt = find_note(P, lab);
     free(lab);
     if (!nt) return 0;
+    /* The outline and TOC omit note markers. Number them in reading order. */
+    if (P->collecting_headings) return k + 1;
     if (!nt->num) {
         nt->num = ++P->note_count;
         buf_printf(b, "<sup class=\"footnote-ref\"><a href=\"#fn-%d\" id=\"fnref-%d\">%d</a></sup>",
@@ -1649,6 +1686,10 @@ static void collect_headings(Parser *P, Block *b) {
             render_inline(P, b, &h);
             b->html = buf_detach(&h);
             char *plain = strip_tags(b->html, strlen(b->html));
+            if (P->nnotes) {
+                free(b->html);
+                b->html = NULL; /* render with numbered notes in the main pass */
+            }
             b->id = make_slug(P, plain);
             GROW(P->heads, P->nheads, P->capheads);
             P->heads[P->nheads++] = (MdHeading){b->level, b->line, plain, strdup(b->id)};
@@ -1825,7 +1866,7 @@ static void render_block(Parser *P, Block *b, Buf *o, int tight) {
         }
         break;
     case B_HEADING:
-        if (!b->html) { /* headings inside footnotes are not pre-collected */
+        if (!b->id) { /* headings inside footnotes are not pre-collected */
             Buf h;
             buf_init(&h);
             render_inline(P, b, &h);
@@ -1839,7 +1880,8 @@ static void render_block(Parser *P, Block *b, Buf *o, int tight) {
         buf_putc(o, '"');
         attr_line(P, o, b->line);
         buf_putc(o, '>');
-        buf_puts(o, b->html);
+        if (b->html) buf_puts(o, b->html);
+        else render_inline(P, b, o);
         buf_printf(o, "</h%d>\n", b->level);
         break;
     case B_MATH:
@@ -2007,7 +2049,9 @@ void md_render(const char *src, size_t len, int flags, MdResult *res) {
 
     Block *doc = new_block(B_DOC, 0);
     parse_blocks(&P, L, n, doc);
+    P.collecting_headings = 1;
     collect_headings(&P, doc->child);
+    P.collecting_headings = 0;
 
     Buf o;
     buf_init(&o);
@@ -2033,7 +2077,6 @@ void md_render(const char *src, size_t len, int flags, MdResult *res) {
         free_blocks(P.notes[k].body);
     }
     free(P.notes);
-    for (int k = 0; k < P.nslugs; k++) free(P.slugs[k]);
     free(P.slugs);
 }
 

@@ -54,7 +54,7 @@ enum {
 };
 
 /* timers */
-enum { TIMER_RENDER = 1, TIMER_RESCAN, TIMER_SELSYNC, TIMER_RELAYOUT };
+enum { TIMER_RENDER = 1, TIMER_RESCAN, TIMER_SELSYNC, TIMER_RELAYOUT, TIMER_FIND_PAINT };
 
 /* ---- folder tree ---- */
 typedef struct FNode FNode;
@@ -85,7 +85,7 @@ struct Doc {
 
     wchar_t *path;   /* the file, or NULL */
     char *remote;    /* the URL a document was downloaded from (until saved locally), or NULL */
-    int downloading;
+    struct Download *downloading; /* active request, owned by worker until completion */
     int crlf;        /* the file used CRLF line breaks: keep them */
     int dirty, mode, sidebar, composing;
 
@@ -295,6 +295,8 @@ void hide_find(Doc *d);
 void find_layout(Doc *d, RECT r);
 int find_height(Doc *d);
 void find_text_changed(Doc *d);
+void find_view_changed(Doc *d);
+void find_repaint(Doc *d);
 void find_command(Doc *d, int cmd);
 void find_push_preview(Doc *d);
 
@@ -302,9 +304,10 @@ void find_push_preview(Doc *d);
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* All matches of `pat` in text[0..n): count, or -1 for a bad pattern. *out gets (start, length) pairs. */
-long rx_find_all(const wchar_t *text, long n, const wchar_t *pat, int icase, long max, long **out);
-/* The replacement for the match text[a..a+len) ($1 … expanded); caller frees. */
+/* All matches of `pat` in text[0..n): count, -1 for a bad pattern, -2 on allocation failure.
+   *out gets (start, length) pairs. */
+long rx_find_all(const wchar_t *text, long n, const wchar_t *pat, int icase, long **out);
+/* The replacement for all matches spanning text[a..a+len) ($1 … expanded); caller frees. */
 wchar_t *rx_replacement(const wchar_t *text, long n, long a, long len, const wchar_t *pat, int icase, const wchar_t *fmt);
 #ifdef __cplusplus
 }

@@ -26,6 +26,10 @@ typedef struct {
 void md_render(const char *src, size_t len, int flags, MdResult *out);
 void md_result_free(MdResult *r);
 
+/* Offset of the space/x inside a task marker on a UTF-8 source line.
+   The prefix is ASCII, so this is also its UTF-16 offset. -1 if absent. */
+int md_task_offset(const char *line);
+
 /* Convenience: returns malloc'd HTML. */
 char *md_to_html(const char *src, size_t len, int flags);
 

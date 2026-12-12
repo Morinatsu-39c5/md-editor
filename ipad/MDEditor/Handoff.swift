@@ -46,9 +46,12 @@ final class Handoff: NSObject {
         url.isFileURL ? url.standardizedFileURL.path : url.absoluteString
     }
 
+    /// Start opening the next document only after any save prompt succeeds.
+    typealias CloseForSwitch = (@escaping () -> Void) -> Void
+
     private struct OpenDocument {
         weak var sync: SyncController?
-        let close: () -> Void
+        let close: CloseForSwitch
         @MainActor var scene: UIWindowScene? { sync?.textView?.window?.windowScene }
     }
 
@@ -103,7 +106,7 @@ final class Handoff: NSObject {
 
     // MARK: open documents (DocumentView)
 
-    func documentAppeared(_ url: URL, sync: SyncController, close: @escaping () -> Void) {
+    func documentAppeared(_ url: URL, sync: SyncController, close: @escaping CloseForSwitch) {
         let key = Self.key(url)
         open[key] = OpenDocument(sync: sync, close: close)
         if let line = pendingLines.removeValue(forKey: key) { jump(sync, to: line) }
@@ -179,18 +182,23 @@ final class Handoff: NSObject {
                 alert(String(format: L("无法打开“%@”：文件不存在，或无法从 iCloud 下载。"), url.lastPathComponent), in: scene)
                 return
             }
-            pendingLines[key] = line
-            // another document in this window: close it (it saves), and the browser comes back
-            open.values.first { $0.scene === scene }?.close()
-            browser(in: scene) { [self] browser in
-                if let browser, let delegate = browser.delegate,
-                   delegate.responds(to: #selector(UIDocumentBrowserViewControllerDelegate.documentBrowser(_:didPickDocumentsAt:))) {
-                    // as if picked in the browser: DocumentGroup opens it like any document
-                    delegate.documentBrowser?(browser, didPickDocumentsAt: [url])
-                } else {
-                    pendingLines[key] = nil
-                    alert(String(format: L("无法打开“%@”：文件不存在，或无法从 iCloud 下载。"), url.lastPathComponent), in: scene)
+            let presentFile = { [self] in
+                pendingLines[key] = line
+                browser(in: scene) { [self] browser in
+                    if let browser, let delegate = browser.delegate,
+                       delegate.responds(to: #selector(UIDocumentBrowserViewControllerDelegate.documentBrowser(_:didPickDocumentsAt:))) {
+                        // as if picked in the browser: DocumentGroup opens it like any document
+                        delegate.documentBrowser?(browser, didPickDocumentsAt: [url])
+                    } else {
+                        pendingLines[key] = nil
+                        alert(String(format: L("无法打开“%@”：文件不存在，或无法从 iCloud 下载。"), url.lastPathComponent), in: scene)
+                    }
                 }
+            }
+            if let current = open.values.first(where: { $0.scene === scene }) {
+                current.close(presentFile)
+            } else {
+                presentFile()
             }
         }
     }

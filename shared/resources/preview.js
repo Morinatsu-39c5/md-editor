@@ -91,7 +91,13 @@
   };
 
   /* Scrolls we cause (editor sync) must not be reported back as user scrolls. */
-  var programmaticAt = 0;
+  var programmaticY = null;
+  function scrollFromApp(y) {
+    window.scrollTo(0, y);
+    // Read back the actual clamped, pixel-rounded position. A user scroll
+    // can arrive immediately after this one, or even in the same frame.
+    programmaticY = window.scrollY;
+  }
 
   /* Block positions, measured once and reused until the layout changes, so
      scroll sync never forces a layout per scroll event. */
@@ -139,12 +145,10 @@
       var end = document.documentElement.scrollHeight - window.innerHeight * 0.5;
       y = b[i].top + (end - b[i].top) * (line - b[i].line) / Math.max(1, total - b[i].line);
     }
-    programmaticAt = Date.now();
-    window.scrollTo(0, Math.max(0, y - 12));
+    scrollFromApp(Math.max(0, y - 12));
   }
   function scrollToBottom() {
-    programmaticAt = Date.now();
-    window.scrollTo(0, document.documentElement.scrollHeight);
+    scrollFromApp(document.documentElement.scrollHeight);
   }
   window.mdScrollToLine = function (line, total) {
     pinned = { line: line, total: total, until: Date.now() + 1000 };
@@ -192,13 +196,12 @@
     var bottom = window.scrollY > 0 && window.scrollY + window.innerHeight >= root.scrollHeight - 2;
     post({ type: 'scroll', line: h >= 0 ? p.heads[h].line : -1, top: top, bottom: bottom });
   };
-  var scrollQueued = false;
   window.addEventListener('scroll', function () {
-    if (Date.now() - programmaticAt < 250) return;
+    var ownScroll = programmaticY === window.scrollY;
+    programmaticY = null;
+    if (ownScroll) return;
     pinned = null; /* the user scrolled */
-    if (!native || scrollQueued) return;
-    scrollQueued = true;
-    requestAnimationFrame(function () { scrollQueued = false; window.mdReportScroll(); });
+    if (native) window.mdReportScroll();
   });
 
   /* The current selection, located well enough for the app to find it in the
@@ -336,8 +339,7 @@
     var r = sel.getRangeAt(0).getBoundingClientRect();
     if (!r.width && !r.height) return;
     if (r.top >= 40 && r.bottom <= window.innerHeight - 40) return;
-    programmaticAt = Date.now();
-    window.scrollTo(0, Math.max(0, window.scrollY + r.top - window.innerHeight / 3));
+    scrollFromApp(Math.max(0, window.scrollY + r.top - window.innerHeight / 3));
     if (native) setTimeout(window.mdReportScroll, 260);
   };
 

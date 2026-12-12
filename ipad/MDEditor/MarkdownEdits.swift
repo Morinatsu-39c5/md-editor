@@ -134,11 +134,24 @@ enum MarkdownEdits {
         return insertBlock(s, r, t, caret: 2, length: utf16Length(header(1)) - 3)
     }
 
+    /// Preserve the surrounding document's newline, including a CRLF pair.
+    private static func lineBreak(_ s: NSString, at position: Int) -> String {
+        var start = 0, end = 0, contents = 0
+        s.getLineStart(&start, end: &end, contentsEnd: &contents, for: NSRange(location: position, length: 0))
+        if end == contents && start > 0 {
+            s.getLineStart(nil, end: &end, contentsEnd: &contents, for: NSRange(location: start - 1, length: 0))
+        }
+        return end > contents ? s.substring(with: NSRange(location: contents, length: end - contents)) : "\n"
+    }
+
     /// Inserts a block at the caret, starting a new paragraph if needed.
     static func insertBlock(_ s: NSString, _ r: NSRange, _ block: String, caret: Int, length: Int = 0) -> TextEdit {
-        let lead = r.location > 0 && s.character(at: r.location - 1) != 10 ? "\n\n" : ""
-        return TextEdit(range: r, text: lead + block,
-                        selection: NSRange(location: r.location + utf16Length(lead) + caret, length: length))
+        let nl = lineBreak(s, at: r.location)
+        let lead = s.lineRange(for: NSRange(location: r.location, length: 0)).location == r.location ? "" : nl + nl
+        let body = block.replacingOccurrences(of: "\n", with: nl)
+        let prefix = (block as NSString).substring(to: caret).replacingOccurrences(of: "\n", with: nl)
+        return TextEdit(range: r, text: lead + body,
+                        selection: NSRange(location: r.location + utf16Length(lead + prefix), length: length))
     }
 
     static func codeBlock(_ s: NSString, _ r: NSRange) -> TextEdit {
@@ -147,8 +160,9 @@ enum MarkdownEdits {
         }
         let lr = s.lineRange(for: r)
         var blk = s.substring(with: lr)
-        if !blk.hasSuffix("\n") { blk += "\n" }
-        return TextEdit(range: lr, text: "```\n" + blk + "```\n", selection: NSRange(location: lr.location + 3, length: 0))
+        let nl = lineBreak(s, at: lr.location)
+        if blk.last?.isNewline != true { blk += nl }
+        return TextEdit(range: lr, text: "```" + nl + blk + "```" + nl, selection: NSRange(location: lr.location + 3, length: 0))
     }
 
     /// Applies a line-level format to every line touched by the selection;
@@ -156,9 +170,8 @@ enum MarkdownEdits {
     static func lineOp(_ s: NSString, _ r: NSRange, _ op: LineOp) -> TextEdit {
         let lr = s.lineRange(for: r)
         var blk = s.substring(with: lr)
-        let trailingNL = blk.hasSuffix("\n")
-        if trailingNL { blk.removeLast() }
-        let lines = blk.components(separatedBy: "\n")
+        let trailingNL = blk.last?.isNewline == true ? String(blk.removeLast()) : ""
+        let lines = blk.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
 
         var all = true, any = false
         for line in lines {
@@ -175,7 +188,8 @@ enum MarkdownEdits {
 
         var out: [String] = []
         var num = 1
-        for line in lines {
+        for part in lines {
+            let line = String(part)
             let ind = line.prefix(while: { $0 == " " }).count
             let indent = String(line.prefix(ind)), t = String(line.dropFirst(ind))
             let empty = t.isEmpty, many = lines.count > 1
@@ -221,13 +235,17 @@ enum MarkdownEdits {
             }
         }
 
-        var result = out.joined(separator: "\n")
+        var result = ""
+        for (part, formatted) in zip(lines, out) {
+            result += formatted
+            if part.endIndex < blk.endIndex { result.append(blk[part.endIndex]) }
+        }
         let outLen = utf16Length(result)
-        if trailingNL { result += "\n" }
+        result += trailingNL
         let sel: NSRange
         if r.length == 0 && lines.count == 1 {
             // keep the caret at the same spot relative to the line end
-            let oldTail = lr.location + lr.length - (trailingNL ? 1 : 0) - r.location
+            let oldTail = lr.location + lr.length - utf16Length(trailingNL) - r.location
             sel = NSRange(location: lr.location + max(0, outLen - oldTail), length: 0)
         } else {
             sel = NSRange(location: lr.location, length: outLen)
@@ -253,14 +271,14 @@ enum MarkdownEdits {
         let marker = listMarker(tail)
         guard marker != nil || quoted else { return nil }
 
-        var lineEnd = NSMaxRange(lr)
-        if lineEnd > lr.location && s.character(at: lineEnd - 1) == 10 { lineEnd -= 1 }
+        var lineEnd = 0
+        s.getLineStart(nil, end: nil, contentsEnd: &lineEnd, for: r)
         if tail.dropFirst(marker?.length ?? 0).allSatisfy({ $0 == " " }) && r.location == lineEnd {
             // empty item: end the list
             return TextEdit(range: NSRange(location: lr.location, length: r.location - lr.location), text: "",
                             selection: NSRange(location: lr.location, length: 0))
         }
-        var ins = "\n" + String(decoding: u[..<p], as: UTF8.self)
+        var ins = lineBreak(s, at: r.location) + String(decoding: u[..<p], as: UTF8.self)
         if let marker {
             let digits = tail.prefix(while: \.isASCII).prefix(while: \.isNumber)
             if let n = Int(digits) {
@@ -277,7 +295,7 @@ enum MarkdownEdits {
     /// Tab inserts four spaces.
     static func tab(_ s: NSString, _ r: NSRange, indent: Bool) -> TextEdit {
         let block = s.substring(with: s.lineRange(for: r))
-        let multi = block.dropLast().contains("\n")
+        let multi = block.dropLast().contains(where: \.isNewline)
         if multi || listMarker(block.drop(while: { $0 == " " })) != nil || !indent {
             return lineOp(s, r, indent ? .indent : .outdent)
         }

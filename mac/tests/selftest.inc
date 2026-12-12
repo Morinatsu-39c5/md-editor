@@ -7,6 +7,12 @@ static char g_st_dir[1024];
 static FILE *g_st_report;
 static int g_st_fail;
 
+static int doc_alive(Doc *d) {
+    for (Doc *x = g_docs; x; x = x->next)
+        if (x == d) return 1;
+    return 0;
+}
+
 #define ST_CHECK(cond, ...)                                    \
     do {                                                       \
         int ok_ = !!(cond);                                    \
@@ -78,9 +84,18 @@ static CGPoint st_row_point(Doc *d, long row) { return st_row_point_in(d->table,
 
 /* A real mouse click (down + queued up) on a row of a sidebar table. */
 static void st_click_row(Doc *d, id table, long row) {
+    id content = send(d->window, "contentView");
+    send(content, "layoutSubtreeIfNeeded");
     CGPoint wp = st_row_point_in(table, row);
-    MSG(void, id, BOOL)(NSApp, S("postEvent:atStart:"), st_mouse(2, d, wp), YES); /* ahead of real mouse events */
-    send1(d->window, "sendEvent:", st_mouse(1, d, wp));
+    id hit = MSG(id, CGPoint)(send(content, "superview"), S("hitTest:"), wp);
+    if (!hit || !MSG(BOOL, id)(hit, S("isDescendantOf:"), table)) {
+        ST_CHECK(0, "hit test missed row %ld at (%.1f, %.1f): %s", row, wp.x, wp.y, hit ? object_getClassName(hit) : "nil");
+        return;
+    }
+    /* Deliver both events via AppKit so currentEvent and tracking agree. */
+    id down = st_mouse(1, d, wp), up = st_mouse(2, d, wp);
+    MSG(void, id, BOOL)(NSApp, S("postEvent:atStart:"), up, YES);
+    MSG(void, id, BOOL)(NSApp, S("postEvent:atStart:"), down, YES);
 }
 
 static double st_outline_position(Doc *d) {
@@ -88,6 +103,8 @@ static double st_outline_position(Doc *d) {
     CGRect row = MSG_STRET(CGRect, long)(d->table, S("rectOfRow:"), d->head_rs.active);
     return (CGRectGetMidY(row) - CGRectGetMinY(viewport)) / CGRectGetHeight(viewport);
 }
+
+static void st_check_outline_click(Doc *d, long row, void (^done)(void));
 
 /* Outline: no focus ring, real clicks, hover, and following editor / preview scrolls. */
 static void st_outline_tests(Doc *d, void (^done)(void)) {
@@ -108,23 +125,29 @@ static void st_outline_tests(Doc *d, void (^done)(void)) {
     set_mode(long_doc, MODE_SPLIT);
     go_to_line(long_doc, long_doc->heads[44].line);
     double fraction = st_outline_position(long_doc);
-    ST_CHECK(fabs(fraction - 0.618) < 0.01, "outline anchors a middle row at 61.8%% (%.3f)", fraction);
+    ST_CHECK(fabs(fraction - 0.618) < 0.01, "outline anchors a middle row at 61.8%% (%.3f, top=%.2f)",
+             fraction, handoff_line(long_doc));
     long_doc->outline = 0;
     apply_layout(long_doc);
     long_doc->outline = 1;
     apply_layout(long_doc);
     fraction = st_outline_position(long_doc);
     ST_CHECK(long_doc->head_rs.active == 44 && fabs(fraction - 0.618) < 0.01,
-             "reopened outline restores the selected row at 61.8%% (%.3f)", fraction);
+             "reopened outline restores the selected row at 61.8%% (%.3f, active=%d, top=%.2f)",
+             fraction, long_doc->head_rs.active, handoff_line(long_doc));
     long_doc->dirty = 0;
     send(long_doc->window, "close");
     send1(d->window, "makeKeyAndOrderFront:", nil);
-
+    send(send(d->window, "contentView"), "layoutSubtreeIfNeeded");
     go_to_line(d, d->heads[5].line);
     ST_CHECK(d->head_rs.active == 5, "outline follows editor scroll (active=%d)", d->head_rs.active);
 
     long row = 8;
     st_click_row(d, d->table, row);
+    st_after(0.4, ^{ st_check_outline_click(d, row, done); });
+}
+
+static void st_check_outline_click(Doc *d, long row, void (^done)(void)) {
     ST_CHECK(d->head_rs.active == row, "real click highlights row %ld (active=%d)", row, d->head_rs.active);
     ST_CHECK(sel_range(d).location == doc_line_start(d, d->heads[row].line), "click moves the caret to that heading");
     ST_CHECK(send(d->window, "firstResponder") == d->tv, "editor keeps keyboard focus after the click");
@@ -416,7 +439,7 @@ static void st_sync_tests(Doc *d, void (^next)(void)) {
 static double st_abs(double v) { return v < 0 ? -v : v; }
 
 static void st_scroll_editor_to_line(Doc *d, long line) {
-    CGRect r = line_rect(d, line);
+    CGRect r = scroll_target_rect(d, line);
     CGPoint org = MSG(CGPoint)(d->tv, S("textContainerOrigin"));
     MSG(void, CGPoint)(d->tv, S("scrollPoint:"), (CGPoint){0, r.origin.y + org.y});
 }
@@ -1068,6 +1091,7 @@ static void st_remote_tests(void (^next)(void)) {
     Doc *d = g_docs;
     ST_CHECK(d->downloading && !getB(d->tv, "isEditable") && !strcmp(UTF8(send(d->status, "stringValue")), "正在下载…"),
              "while downloading: read-only, status says so");
+    ST_CHECK(!doc_empty(d), "a pending download cannot be reused for a local document");
     st_after(1.5, ^{
         ST_CHECK(!strcmp(st_text(d), "# Remote\n\n![pic](img.png)\n\n[other](other.md)\n") && getB(d->tv, "isEditable") && !d->dirty,
                  "downloaded text shown, editable, not modified");
@@ -1230,6 +1254,14 @@ static void st_find_tests(void (^next)(void)) {
                                 ctrl_useSelectionForFind(d->ctrl, S("mdUseSelectionForFind:"), nil);
                                 ST_CHECK(d->find_shown && !strcmp(UTF8(send(d->find_field, "stringValue")), "heading") && d->nhits == 1,
                                          "⌘E searches for the selection");
+                                set_text(d, NSS("abc123 abc123"));
+                                ST_CHECK(!d->nhits && d->hit == -1, "switching documents clears old find ranges");
+                                st_opt(d, FIND_REGEX, 1);
+                                st_query(d, "(abc)(?=123)");
+                                send1(d->repl_field, "setStringValue:", NSS("$1!"));
+                                ST_CHECK(find_replace_all(d) == 2 && !strcmp(st_text(d), "abc!123 abc!123"),
+                                         "lookahead replacements keep the captures from the full document");
+                                st_opt(d, FIND_REGEX, 0);
                                 hide_find(d);
                                 d->dirty = 0;
                                 send(d->window, "close");
@@ -1791,6 +1823,11 @@ static void st_run(void) {
     ST_CHECK(getL(d->table, "numberOfRows") == d->nheads, "outline table rows = %ld", getL(d->table, "numberOfRows"));
 
     st_after(2.5, ^{
+        if (!doc_alive(d)) {
+            ST_CHECK(0, "test document closed before preview initialization");
+            st_finish();
+            return;
+        }
         ST_CHECK(d->loaded, "preview page loaded");
         st_page_zoom(d);
         st_snapshot_window(d, "1-split.png");
@@ -1818,6 +1855,21 @@ static void st_run(void) {
 
             /* editing operations on a fresh document */
             Doc *e = doc_new(1);
+            Buf many;
+            buf_init(&many);
+            for (int i = 0; i < 4096; i++) buf_puts(&many, "hello\n");
+            buf_puts(&many, "LAST_LINE");
+            set_text(e, NSS(buf_cstr(&many)));
+            set_sel(e, (NSRange){0, slen(text_of(e))});
+            line_op(e, LINE_INDENT, 0);
+            ST_CHECK(strstr(st_text(e), "\n    LAST_LINE"), "indent preserves line 4097");
+            line_op(e, LINE_OUTDENT, 0);
+            ST_CHECK(!strcmp(st_text(e), many.data), "long selection round-trips without truncation");
+            buf_free(&many);
+            set_text(e, NSS("- [ ]\n> 12)   [X] done"));
+            toggle_task(e, 0);
+            toggle_task(e, 1);
+            ST_CHECK(!strcmp(st_text(e), "- [x]\n> 12)   [ ] done"), "empty and spaced task boxes toggle");
             set_text(e, NSS("hello world"));
             set_sel(e, (NSRange){6, 5});
             ctrl_fmtBold(e->ctrl, S("fmtBold:"), nil);

@@ -181,6 +181,7 @@ static wchar_t *to_re(const wchar_t *s) {
 }
 
 void replace_text(Doc *d, int a, int b, const wchar_t *s) {
+    if (d->downloading) return;
     SendMessageW(d->editor, EM_STOPGROUPTYPING, 0, 0);
     CHARRANGE cr = {a, b};
     SendMessageW(d->editor, EM_EXSETSEL, 0, (LPARAM)&cr);
@@ -708,6 +709,7 @@ void scroll_editor_to(Doc *d, double fline, int bottom) {
     SendMessageW(d->editor, EM_SETSCROLLPOS, 0, (LPARAM)&np);
     d->from_preview = 0;
     SendMessageW(d->editor, EM_GETSCROLLPOS, 0, (LPARAM)&d->last_scroll);
+    find_view_changed(d);
 }
 
 void preview_to(Doc *d, double fline, int bottom) {
@@ -757,6 +759,7 @@ void editor_scrolled(Doc *d) {
     SendMessageW(d->editor, EM_GETSCROLLPOS, 0, (LPARAM)&sp);
     if (sp.x == d->last_scroll.x && sp.y == d->last_scroll.y) return;
     d->last_scroll = sp;
+    find_view_changed(d);
     if (d->from_preview) return;
     if (d->mode == MODE_SPLIT && S.sync) sync_preview(d);
     follow_editor(d);
@@ -1451,14 +1454,14 @@ static int handle_tab(Doc *d, int indent) {
 }
 
 void toggle_task(Doc *d, int line) {
-    if (line < 0) return;
+    ensure_lines(d);
+    if (line < 0 || line >= d->nls) return;
     int ls = doc_line_start(d, line), le = doc_line_end(d, line);
     wchar_t *u = substr(d, ls, le);
-    int p = 0;
-    while (u[p] == ' ' || u[p] == '>') p++;
-    int kind = 0, ml = list_marker_len(u + p, &kind);
-    if (ml && kind == LINE_TASK) {
-        int box = p + ml - 3;
+    char *source = utf8(u);
+    int box = md_task_offset(source);
+    free(source);
+    if (box >= 0) {
         int a, b;
         get_sel(d, &a, &b);
         replace_text(d, ls + box, ls + box + 1, u[box] == ' ' ? L"x" : L" ");
@@ -2089,6 +2092,7 @@ static LRESULT CALLBACK editor_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT
         LRESULT r = DefSubclassProc(h, msg, wp, lp);
         editor_padding(d);
         editor_scrolled(d);
+        find_view_changed(d);
         return r;
     }
     case WM_NCDESTROY:
@@ -2157,6 +2161,7 @@ void set_text(Doc *d, const wchar_t *text) {
     d->last_scroll = top;
     editor_style(d); /* fonts, spacing, and a full highlight */
     render_doc(d);
+    find_text_changed(d);
 }
 
 void text_changed(Doc *d) {
